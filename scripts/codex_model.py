@@ -14,18 +14,15 @@ import sys
 FALLBACK_VERSION = "6.2"
 
 
-def newest_model(family: str) -> str | None:
-    try:
-        codex_home = os.environ.get("CODEX_HOME")
-        root = Path(codex_home).expanduser() if codex_home else Path.home() / ".codex"
-        catalog = json.loads((root / "models_cache.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError, RuntimeError):
-        return None
-
+def read_models(path: Path) -> list:
+    catalog = json.loads(path.read_text(encoding="utf-8"))
     models = catalog.get("models") if isinstance(catalog, dict) else None
     if not isinstance(models, list):
-        return None
+        raise ValueError("expected a models list")
+    return models
 
+
+def newest_model(family: str, models: list) -> str | None:
     pattern = re.compile(rf"gpt-([0-9]+(?:\.[0-9]+)*)-{re.escape(family)}")
     newest_version = ()
     newest_slug = None
@@ -61,13 +58,30 @@ def main() -> None:
         parser.error("family must contain only ASCII letters and digits")
     family = family.lower()
 
-    slug = newest_model(family)
-    if slug is None:
-        slug = f"gpt-{FALLBACK_VERSION}-{family}"
-        print(
-            f"warning: Codex catalog has no usable {family} model with high effort; using {slug}",
-            file=sys.stderr,
-        )
+    path = Path(os.environ.get("CODEX_HOME") or "~/.codex") / "models_cache.json"
+    try:
+        path = path.expanduser()
+        models = read_models(path)
+    except FileNotFoundError:
+        reason = "missing"
+    except (ValueError, RecursionError):
+        reason = "invalid JSON"
+    except (OSError, RuntimeError):
+        reason = "unreadable"
+    else:
+        slug = newest_model(family, models)
+        if slug is None:
+            raise SystemExit(
+                f"error: no listed Codex {family} model supporting high effort in {path}"
+            )
+        print(slug)
+        return
+
+    message = f"Codex catalog {path} is {reason}"
+    if family not in ("sol", "astra"):
+        raise SystemExit(f"error: {message}")
+    slug = f"gpt-{FALLBACK_VERSION}-{family}"
+    print(f"warning: using {slug} because {message}", file=sys.stderr)
     print(slug)
 
 

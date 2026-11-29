@@ -90,22 +90,70 @@ def test_accepts_arbitrary_families_case_insensitively(catalog, family):
     assert result.stderr == ""
 
 
-@pytest.mark.parametrize("family", ["sol", "astra"])
 @pytest.mark.parametrize(
-    "content",
-    [None, b"\xff", b"not JSON", b"[]", b'{"models": null}', b'{"models": []}'],
+    ("family", "models"),
+    [
+        ("sol", []),
+        ("luna", [model("gpt-6-luna", effort="medium")]),
+        ("astar", [model("gpt-6-astra")]),
+    ],
 )
-def test_falls_back_with_warning(catalog, family, content):
-    if content is not None:
+def test_fails_without_eligible_model(catalog, family, models):
+    catalog.write_text(json.dumps({"models": models}))
+
+    result = resolve(family)
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr == (
+        f"error: no listed Codex {family} model supporting high effort in {catalog}\n"
+    )
+
+
+@pytest.fixture(
+    params=[
+        (None, "missing"),
+        (None, "unreadable"),
+        (b"\xff", "invalid JSON"),
+        (b"not JSON", "invalid JSON"),
+        (b"[]", "invalid JSON"),
+        (b'{"models": null}', "invalid JSON"),
+    ]
+)
+def unavailable_catalog(catalog, request):
+    content, reason = request.param
+    if reason == "unreadable":
+        catalog.mkdir()
+    elif content is not None:
         catalog.write_bytes(content)
+    return catalog, reason
+
+
+@pytest.mark.parametrize("family", ["sol", "astra"])
+def test_falls_back_with_warning(unavailable_catalog, family):
+    catalog, reason = unavailable_catalog
 
     result = resolve(family)
 
     assert result.returncode == 0
     assert result.stdout.startswith("gpt-")
     assert result.stdout.endswith(f"-{family}\n")
-    assert "warning" in result.stderr.lower()
+    assert result.stderr.startswith("warning: ")
+    assert reason in result.stderr
+    assert str(catalog) in result.stderr
     assert result.stdout.strip() in result.stderr
+
+
+def test_requires_available_catalog_for_other_families(unavailable_catalog):
+    catalog, reason = unavailable_catalog
+
+    result = resolve("luna")
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr.startswith("error: ")
+    assert reason in result.stderr
+    assert str(catalog) in result.stderr
 
 
 @pytest.mark.parametrize("args", [(), ("",), ("terra.*",), ("K",), ("sol", "astra")])
