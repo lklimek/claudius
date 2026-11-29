@@ -1,11 +1,11 @@
 # External Codex Launcher
 
-Optional `codex-companion.mjs` bridge. Load through `delegate` only when Codex and this launcher are available and external delegation is relevant. Native Codex workers do not use this bridge.
+Optional `codex-companion.mjs` bridge. Load the launcher instructions through `delegate` only when Codex and this launcher are available and external delegation is relevant. Native Codex workers do not use this bridge. Once Codex is selected, § Routing applies to native workers too.
 
 ## Contents
 
 - When to Enlist Codex
-- Routing — Model Selection, High Effort
+- Routing
 - Direct Dispatch
 - Plan-Approval Gate
 - Sandbox & Workdir — The Load-Bearing Rules
@@ -19,11 +19,13 @@ Optional `codex-companion.mjs` bridge. Load through `delegate` only when Codex a
 - **Opt-in**, or selected by the independent-verification/full-review rules. Native dispatch need not fail first.
 - **Non-coding roles stay native** unless the user or the verification/review rules select Codex. Role skills work on either host.
 
-## Routing — Model Selection, High Effort
+## Routing
 
-- **Default: Codex Astra = `--model gpt-6-astra --effort high`. Always high effort.** State both flags on every dispatch — omitting either drops to the runtime default, not Astra.
-- **Security-related dispatch: `--model gpt-daybreak-blue-latest --effort high` instead of Astra, when available** — for Codex tasks that are themselves security work (audits/reviews, auth/crypto/secrets handling, vulnerability triage/remediation, dependency security review), not ordinary code that happens to touch an authenticated endpoint. Availability is unconfirmed: if the job record shows `status: failed` with an unknown-model or access-gate/auth error, redispatch the same prompt on Astra and tell the user. Never retry Daybreak Blue more than once per dispatch.
-- Not the lighter `spark` alias.
+Apply this policy when a task goes to Codex.
+
+- **Sol by default** for routine implementation, contained reviews, docs, and mechanical work.
+- **Astra only for hard problems**: security work (audits, auth/crypto/secrets, vulnerability triage or remediation, dependency security review), architecture/design decisions, deep root-cause diagnosis, or tricky correctness (concurrency, consensus/state machines, financial/crypto math, subtle invariants).
+- Set the model and `high` effort explicitly. An explicit user model choice overrides routing. Otherwise run [the resolver](../../../scripts/codex_model.py) with `sol` or `astra` at dispatch time for the newest listed model supporting `high`. It reads `$CODEX_HOME/models_cache.json` (default `~/.codex/models_cache.json`) and warns when it uses its pinned fallback.
 
 ## Direct Dispatch
 
@@ -37,15 +39,16 @@ Write the prompt to a file — never inline it as a shell argument (nested quote
 
 Every dispatch prompt must identify a leaf worker, prohibit peer dispatch, and supply the role's skill paths. Review workers must load `report-format` and `severity`; implementation workers load `coding-best-practices`. Do not suppress role dependencies.
 
+For a Codex task, select the model per § Routing. Replace `<plugin-root>` with the absolute path to the installed Claudius plugin.
+
 ```bash
+model=$(python3 "<plugin-root>/scripts/codex_model.py" sol) &&
 node "$CODEX_ROOT/scripts/codex-companion.mjs" task \
   --cwd <worktree-abs-path> \
   --prompt-file <scratch-abs-path>/<descriptive-name>.txt \
   --write --background \
-  --model gpt-6-astra --effort high
+  --model "$model" --effort high
 ```
-
-Security-related task: swap the model flag per § Routing (same shape; Astra fallback on unknown-model/access-gate failure).
 
 - **`--cwd <worktree-abs-path>` binds the broker/workspace slug to the intended worktree** — pass it on every dispatch; never rely on the shell's cwd or on prompt text telling Codex to `cd` (zero effect — rule 3).
 - **`--write` is not implied** — without it the run is silently read-only (completes normally, touches zero files).
