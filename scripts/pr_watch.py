@@ -5,20 +5,17 @@
     pr_watch.py gate  [options] <pr>
 
 ``watch`` takes a full reading of each PR every ``--interval`` seconds and
-prints one line per PR whose reading changed: state, review decision, draft
-flag, unresolved review threads, non-passing checks (``green`` only once a
-relevant check passed and none is pending; else ``none`` or, with
-``--ignore-pending``, ``pending ignored``), plus the optional adapters
-below. A reading that could not
-be fetched, or whose Hygiene block describes an older head, is skipped for that
-pass, never reported as a change. ``--oneshot`` exits 0 after the first pass
-that printed, or 2 once ``ONESHOT_FAILED_READS`` full readings in a row failed
-for every PR; ``--quiet-init`` records the first reading without printing it.
+prints one line per PR with a new head, unresolved thread, submitted review,
+failed check attempt, or terminal gate verdict for the current head. Items
+already observed in this run and removals do not emit. The first successful
+reading prints unless ``--quiet-init`` is set. Lines show the current PR state,
+review decision, draft flag, unresolved threads, checks and configured adapters.
+``--oneshot`` exits 0 after the first printing pass, or 2 once
+``ONESHOT_FAILED_READS`` full readings in a row failed for every PR.
 Every ``--probe-interval`` seconds in between, conditional REST requests on the
-PR's issue record, its last-read head's check runs and statuses, and (with a gate bot) the first page of
-comments answer 304 at no rate-limit cost while nothing changed; any change
-triggers a full reading at once. Changes the probes cannot see, such as a
-resolved review thread, show at the next full reading.
+PR's issue record, its last-read head's check runs and statuses, and (with a
+gate bot) the first comment page cost no rate limit on a 304. A changed endpoint
+triggers an early full reading.
 
 ``gate`` prints ``feed: ...`` and ``gate: <updated_at> <status line>`` and exits
 3 for observed running work, 0 for known non-running work, 2 for unknown evidence
@@ -46,6 +43,7 @@ import re
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable, Optional
 
@@ -66,13 +64,12 @@ EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 HYGIENE_RE = re.compile(r"pr-hygiene:start(.*?)pr-hygiene:end", re.S)
 HYGIENE_SHA_RE = re.compile(r"^# PR Hygiene · `([0-9a-f]+)`")
-# CI values that --ignore-pending reads as one: checks settling is not a change.
-SETTLING_CI_RE = re.compile(r" \|\| ci: (?:none|pending ignored|green)(?= \|\| |$)")
 THREADS_QUERY = (
     "query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){"
     "pullRequest(number:$n){body headRefOid isDraft state reviewDecision "
+    "reviews(last:100){nodes{id state}} "
     "reviewThreads(first:100,after:$c){pageInfo{hasNextPage endCursor} "
-    "nodes{isResolved path line comments(first:1){nodes{author{login}}}}}}}}"
+    "nodes{id isResolved path line comments(first:1){nodes{author{login}}}}}}}}"
 )
 MAX_THREAD_PAGES = 20
 
@@ -178,14 +175,12 @@ def summarize_pr(pr: dict) -> tuple[str, str]:
     return pr["headRefOid"], text
 
 
-def summarize_checks(
-    checks: list, want: Optional[str] = None, ignore_pending: bool = False
-) -> str:
+def summarize_checks(checks: list, ignore_pending: bool = False) -> str:
     """Non-passing relevant checks; 'green' only once one passed and none is pending."""
     out, seen, passed, ignored = [], set(), False, False
     for c in checks:
         name, bucket = c.get("name") or "", c.get("bucket") or ""
-        if not name or (want and not re.search(want, name)):
+        if not name:
             continue
         if bucket in ("pass", "skipping"):
             passed = passed or bucket == "pass"
@@ -237,6 +232,13 @@ def gate_comment(
 # --- GitHub-backed reader -----------------------------------------------------
 
 
+@dataclass(frozen=True)
+class Reading:
+    head: str
+    text: str
+    items: set[tuple[str, ...]]
+
+
 class Watcher:
     def __init__(
         self, args: argparse.Namespace, run: Runner = run_gh, fetch: Fetcher = fetch_url
@@ -248,6 +250,7 @@ class Watcher:
         self.etags: dict = {}  # pr -> {endpoint: etag}; "" = endpoint failed
         self.heads: dict = {}
         self.gates: dict = {}
+        self.gate_updates: dict[int, datetime] = {}
 
     def warn(self, n: int, msg: str) -> None:
         """Report a failed fetch on stderr, once per PR per outage and error."""
@@ -395,7 +398,7 @@ class Watcher:
         self.warn(n, f"pull request: over {MAX_THREAD_PAGES * 100} review threads")
         return None
 
-    def reading(self, n: int) -> Optional[str]:
+    def reading(self, n: int) -> Optional[Reading]:
         a = self.a
         pr = self.pull_request(n)
         if pr is None:
@@ -403,12 +406,20 @@ class Watcher:
         head, state = summarize_pr(pr)
         self.heads[n] = head
         hygiene, hsha = parse_hygiene(pr.get("body") or "")
-        # After a push the block lags behind the head; wait for it to catch up.
+        # The body can still describe the previous head right after a push.
         if hsha and not head.startswith(hsha):
-            return None
+            hygiene = None
         # gh exits non-zero for failing or pending checks too: judge by the output.
         rc, out, err = self.run(
-            ["pr", "checks", str(n), "--repo", a.repo, "--json", "name,bucket"]
+            [
+                "pr",
+                "checks",
+                str(n),
+                "--repo",
+                a.repo,
+                "--json",
+                "name,bucket,workflow,link,startedAt",
+            ]
         )
         try:
             checks = json.loads(out)
@@ -417,7 +428,31 @@ class Watcher:
                 self.warn(n, "checks: " + first_line(err))
                 return None
             checks = []
-        parts = [state, "ci: " + summarize_checks(checks, a.checks, a.ignore_pending)]
+        if a.checks:
+            checks = [c for c in checks if re.search(a.checks, c.get("name") or "")]
+        parts = [state, "ci: " + summarize_checks(checks, a.ignore_pending)]
+        items = {
+            ("thread", t["id"])
+            for t in pr["reviewThreads"]["nodes"]
+            if not t["isResolved"] and t.get("id")
+        }
+        items.update(
+            ("review", r["id"])
+            for r in (pr.get("reviews") or {}).get("nodes", [])
+            if r["state"] in {"APPROVED", "CHANGES_REQUESTED", "COMMENTED"}
+        )
+        items.update(
+            (
+                "check",
+                head,
+                c["name"],
+                c.get("workflow") or "",
+                c.get("link") or "",
+                c.get("startedAt") or "",
+            )
+            for c in checks
+            if c.get("name") and c.get("bucket") in {"fail", "cancel"}
+        )
         if hygiene:
             if a.ignore_pending:
                 hygiene = re.sub(
@@ -432,11 +467,22 @@ class Watcher:
             if g is None:
                 return None
             line = g[1].split(" ", 1)[1] if " " in g[1] else g[1]
-            line = line.split(" (commit")[0].split(" · ")[0][:70]
+            line = line.split(" (commit")[0].split(" · ")[0]
+            gate = self.gates[n]
+            updated = parse_ts(gate[0]) if gate else None
+            # Deleting the latest status comment can expose an older verdict.
+            if updated and updated >= self.gate_updates.get(n, EPOCH):
+                self.gate_updates[n] = updated
+                if comment_observation(gate, head, DEFAULT_BUSY).state in {
+                    "complete",
+                    "failed",
+                }:
+                    items.add(("gate", head, line))
+            line = line[:70]
             if a.ignore_pending and re.search(a.gate_pending, line):
                 line = "review pending"
             parts.append("gate: " + line)
-        return " || ".join(parts)
+        return Reading(head, " || ".join(parts), items)
 
 
 def watch(
@@ -446,12 +492,13 @@ def watch(
     sleep: Callable[[float], None] = time.sleep,
     max_passes: int = 0,
 ) -> int:
-    """Poll until a reading changes (oneshot) or max_passes ticks; see module doc."""
+    """Poll for new events until oneshot or max_passes stops the watch."""
     interval, step = w.a.interval, w.a.probe_interval
     if not 0 < step < interval:
         step = interval
     per_full = max(1, int(interval // step)) if step else 1
-    prev: dict = {}
+    last_head: dict[int, str] = {}
+    seen: dict[int, set[tuple[str, ...]]] = {}
     since_full: dict = {}  # pr -> ticks since its last full reading
     fails = dict.fromkeys(prs, 0)
     passes = 0
@@ -478,26 +525,25 @@ def watch(
                 fails[n] = 0
                 w.warned.pop(n, None)
                 w.retry_probes(n)
-            key = cur
-            if cur and w.a.ignore_pending:
-                key = SETTLING_CI_RE.sub(" || ci: settling", cur, 1)
-            if w.a.gate_feed_url:
-                key = (key, w.heads.get(n))
-            if cur is None or key == prev.get(n):
+            if cur is None:
                 continue
-            if not w.a.quiet_init or n in prev:
-                event = cur
+            first = n not in last_head
+            observed = seen.setdefault(n, set())
+            new = cur.head != last_head.get(n) or bool(cur.items - observed)
+            last_head[n] = cur.head
+            observed.update(cur.items)
+            if new and (not first or not w.a.quiet_init):
+                event = cur.text
                 if w.a.gate_feed_url:
                     try:
                         if not feed_read:
                             feed_read = True
                             feed_raw = w.fetch(w.a.gate_feed_url)
-                        event = w.enrich(n, cur, feed_raw)
+                        event = w.enrich(n, event, feed_raw)
                     except Exception as error:
                         event += f" || review-feed: unknown enrichment-{type(error).__name__}"
                 print(f"PR{n} {event}", file=out, flush=True)
                 changed = True
-            prev[n] = key
         passes += 1
         if w.a.oneshot and min(fails.values()) >= ONESHOT_FAILED_READS:
             print(
@@ -541,7 +587,7 @@ def parse_args(argv: list) -> argparse.Namespace:
     )
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
-    w = sub.add_parser("watch", parents=[common], help="print PR state changes")
+    w = sub.add_parser("watch", parents=[common], help="print new PR events")
     w.add_argument("prs", nargs="+", type=int)
     w.add_argument(
         "--checks", type=regex, help="regex of check names to watch; default: all"
@@ -549,8 +595,7 @@ def parse_args(argv: list) -> argparse.Namespace:
     w.add_argument(
         "--ignore-pending",
         action="store_true",
-        help="ignore running checks, pending reviews and green builds; "
-        "head changes still emit when a review feed is configured",
+        help="omit pending checks and build progress, and group pending reviews in output",
     )
     w.add_argument(
         "--gate-pending",
@@ -566,7 +611,7 @@ def parse_args(argv: list) -> argparse.Namespace:
     w.add_argument(
         "--oneshot",
         action="store_true",
-        help="exit after the first pass that printed a change",
+        help="exit after the first pass that printed an event",
     )
     w.add_argument(
         "--interval",
