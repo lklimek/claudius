@@ -292,20 +292,25 @@ def test_watch_oneshot_waits_past_removals_for_a_new_head(with_feed):
         "line": 10,
         "comments": {"nodes": []},
     }
+    already_resolved = dict(thread, id="T0", isResolved=True)
     reviewed = dict(
         PR,
         body="",
         reviewDecision="CHANGES_REQUESTED",
         reviews={"nodes": [{"id": "R1", "state": "CHANGES_REQUESTED"}]},
-        reviewThreads={"nodes": [thread]},
+        reviewThreads={"nodes": [thread, already_resolved]},
     )
     removed = dict(
         reviewed,
         reviewDecision=None,
         reviews={"nodes": [{"id": "R1", "state": "DISMISSED"}]},
-        reviewThreads={"nodes": [dict(thread, isResolved=True)]},
+        reviewThreads={"nodes": [dict(thread, isResolved=True), already_resolved]},
     )
-    draft = dict(removed, isDraft=True)
+    draft = dict(
+        removed,
+        isDraft=True,
+        reviewThreads={"nodes": [dict(already_resolved, isResolved=False)]},
+    )
     pushed = dict(draft, headRefOid="c" * 40)
     fake = FakeGh(
         graphql=[(0, json.dumps(pr), "") for pr in (reviewed, removed, draft, pushed)],

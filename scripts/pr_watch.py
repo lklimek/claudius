@@ -237,6 +237,7 @@ class Reading:
     head: str
     text: str
     items: set[tuple[str, ...]]
+    resolved_threads: frozenset[str] = frozenset()
 
 
 class Watcher:
@@ -482,7 +483,12 @@ class Watcher:
             if a.ignore_pending and re.search(a.gate_pending, line):
                 line = "review pending"
             parts.append("gate: " + line)
-        return Reading(head, " || ".join(parts), items)
+        resolved_threads = frozenset(
+            t["id"]
+            for t in pr["reviewThreads"]["nodes"]
+            if t["isResolved"] and t.get("id")
+        )
+        return Reading(head, " || ".join(parts), items, resolved_threads)
 
 
 def watch(
@@ -532,6 +538,7 @@ def watch(
             new = cur.head != last_head.get(n) or bool(cur.items - observed)
             last_head[n] = cur.head
             observed.update(cur.items)
+            observed.update(("thread", thread_id) for thread_id in cur.resolved_threads)
             if new and (not first or not w.a.quiet_init):
                 event = cur.text
                 if w.a.gate_feed_url:
