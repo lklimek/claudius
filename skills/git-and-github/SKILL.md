@@ -98,4 +98,6 @@ Issue bodies use the same plain-language-first skeleton as PRs (see §Creating a
 
 ## Context Management — Large GitHub Responses
 
+For read-only PR output, apply [Quiet reads](references/gh-cli.md#quiet-reads).
+
 `gh` output can run 10k+ tokens (file lists, diffs, review threads, CI logs). Delegate unbounded calls — `gh pr diff`, `gh pr view --json files`, `gh-fetch-review-comments.sh`, `gh run view --log`, `gh * list`/`gh search *` with many results — to a disposable subagent that returns a concise summary (`Explore` for read-only extraction, `general-purpose` when writes are needed), telling it exactly what to extract and in what format. Bounded calls (single `gh pr view`/`gh issue view` with selected `--json` fields, single commit) are fine directly.

@@ -32,7 +32,7 @@ ${CLAUDE_PLUGIN_ROOT}/scripts/gh-fetch-reviews.sh <owner/repo> <pr>           # 
 gh pr view <pr> -R <owner/repo> --json comments 2>/dev/null   # PR-level comments
 ```
 
-Check all exit codes and rerun a failed quiet read with stderr visible. All four are mandatory — review bodies and PR comments can carry requests with no inline thread. Carry `isResolved` forward per thread — step 3 skips already-resolved ones in chat-only checks; report/table-file checks assess them independently. The wrappers paginate to the end.
+Apply [Quiet reads](../git-and-github/references/gh-cli.md#quiet-reads). All four reads must succeed — review bodies and PR comments can carry requests with no inline thread. Carry `isResolved` forward per thread — step 3 skips already-resolved ones in chat-only checks; report/table-file checks assess them independently. The wrappers paginate to the end.
 
 ## 2. Checkout and Pull the PR Branch
 
@@ -102,11 +102,11 @@ IDs are the report IDs (`CMT-001`, …, ordered per [structured-report.md](refer
 - **Opinion**: valid or not, rough severity, disagreement with the reviewer, `bot`/`human`; `arch: <flaw>` for an architectural root cause; flag a tripped G-FUNDS/G-SECRET/G-CRYPTO/G-DATA.
 - **Recommendation**: `resolve: fixed in <sha>` (verified this session) / `fix here` / `reject: <reason>` / `follow-up PR` (new, or `#M`) / `TODO` / `handled in #N` / `upstream issue`.
 
-Below the table: one line per merged ID listing its thread/source links. Chat-only checks summarize threads resolved at fetch and items settled by a reply as `Resolved: N (CMT-…)` instead of rows. Report/table-file checks retain their assessment rows, including any remaining concern in a resolved thread. In table mode, include the decision text for each item still awaiting a choice.
+Below the table: one line per merged ID listing its thread/source links. Chat-only checks summarize threads resolved at fetch and items settled by a reply as `Resolved: N (CMT-…)` instead of rows. Report/table-file checks retain their assessment rows, including any remaining concern in a resolved thread. In table mode, put open decisions below the table and end the turn, and wait for choices per ID.
 
 Use the [self-contained decision format](../grand-admiral/SKILL.md#user-decisions) in interview and table modes. Include the comment ID/source, category, architectural root cause, necessity-gate verdict and reason, tripped gates, and whether a fix is already committed locally. Reuse delegated decision text from the [verify-only brief](references/verify-worker.md).
 
-**Interview questions** — ask one decision per ID, in the user's language, using the host's question tool or chat. Offer fitting step 8 actions (AskUserQuestion: at most four, with free text for the rest), recommended first and labelled "(Recommended)". `fix here` for an out-of-scope ID explicitly overrides the gate. Group only IDs with the same proposed decision and offer "discuss individually". Wait for an actual decision; answer clarifications with evidence and reuse the options.
+**Interview questions** — ask one decision per ID, in the user's language, using the host's question tool or chat. Offer fitting step 8 actions (AskUserQuestion: at most four, with free text for the rest), recommended first and labelled "(Recommended)". `fix here` for an out-of-scope ID explicitly overrides the gate. Group only IDs with the same proposed decision and a shared prepared question. Offer "discuss individually". Wait for an actual decision; answer clarifications with evidence and reuse the options.
 
 A user decision rejecting or re-rating a comment as unimportant (or more important) at project scale is a calibration example: save it per `${CLAUDE_PLUGIN_ROOT}/skills/severity/references/system-rating.md` § Calibration memory.
 

@@ -22,7 +22,7 @@ Operations manual for coordinators, nicknamed **Claudius**. Handle bounded work 
 
 ### User Decisions
 
-The worker writes each decision once, ready for the coordinator to relay verbatim. Give the repo, PR number/title/purpose, plain-language problem (when, who is affected, consequence, new or pre-existing), and explain every internal ID or term. Give options with consequences and, for fixes, the mechanism, files and size. Recommend one with a reason and link prior work or state that none was found. Put the analysis in the decision itself. Write a separate analysis only if another agent needs it or the user requests a report.
+Whoever verified the issue writes each decision once in the user's language. The coordinator checks the evidence and relays the text as written, sending any discrepancy back to the worker. Give the repo, PR number/title/purpose, plain-language problem (when, who is affected, consequence, new or pre-existing), and explain every internal ID or term. Give options with consequences and, for fixes, the mechanism, files and size. Recommend one with a reason and link prior work or state that none was found. Put the analysis in the decision itself. Write a separate analysis only if another agent needs it or the user requests a report.
 
 ### Mid-Turn Interjections
 

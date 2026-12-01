@@ -13,7 +13,7 @@ Brief for the strong worker that runs step 3 when the coordinator delegates it. 
 
 Host mode uses [SKILL.md](../SKILL.md)'s single-reply override instead of the final reply bullet below.
 
-Send one block per ID to the coordinator (`SendMessage`):
+Send one block per ID to the coordinator (`SendMessage`). In Interview or Table mode, lead with any open decision per [grand-admiral § User Decisions](../../grand-admiral/SKILL.md#user-decisions) and step 4, using the user's language and the host's option limits. Put each detail below in the block once, either in the decision or as supporting evidence.
 
 - Thread node ID (`PRRT_*`) and the first comment's `databaseId`; review-body items give the review/comment URL instead.
 - Category slug (SKILL.md step 4 catalog).
@@ -24,5 +24,5 @@ Send one block per ID to the coordinator (`SendMessage`):
 - Blocker gates tripped, or none.
 - Fix sketch and size: XS / S / M with an estimated line count.
 - Handled elsewhere: open PRs, issues, upstream, or `—`.
-- Effect of earlier user decisions on this item, if any. In Interview or Table mode, include final decision text for each open choice per [grand-admiral § User Decisions](../../grand-admiral/SKILL.md#user-decisions) and step 4, ready to relay.
+- Effect of earlier user decisions on this item, if any.
 - Ready reply text in English ending with the `git-and-github` attribution footer. When the disposition is the user's call, two replies: one for fix (marked "post only after the fix lands") and one for decline.
