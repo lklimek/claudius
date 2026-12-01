@@ -5,8 +5,8 @@
     pr_watch.py gate  [options] <pr>
 
 ``watch`` takes a full reading of each PR every ``--interval`` seconds and
-prints one line per PR with a new head, unresolved thread, submitted review,
-failed check attempt, or terminal gate verdict for the current head. Items
+prints one line per PR with a new head, unresolved thread, submitted verdict or
+review body, failed check attempt, or current-head gate verdict. Items
 already observed in this run and removals do not emit. The first successful
 reading prints unless ``--quiet-init`` is set. Lines show the current PR state,
 review decision, draft flag, unresolved threads, checks and configured adapters.
@@ -67,7 +67,7 @@ HYGIENE_SHA_RE = re.compile(r"^# PR Hygiene · `([0-9a-f]+)`")
 THREADS_QUERY = (
     "query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){"
     "pullRequest(number:$n){body headRefOid isDraft state reviewDecision "
-    "reviews(last:100){nodes{id state}} "
+    "reviews(last:100){nodes{id state body}} "
     "reviewThreads(first:100,after:$c){pageInfo{hasNextPage endCursor} "
     "nodes{id isResolved path line comments(first:1){nodes{author{login}}}}}}}}"
 )
@@ -252,6 +252,7 @@ class Watcher:
         self.heads: dict = {}
         self.gates: dict = {}
         self.gate_updates: dict[int, datetime] = {}
+        self.gate_runs: dict[tuple[int, str], str] = {}
 
     def warn(self, n: int, msg: str) -> None:
         """Report a failed fetch on stderr, once per PR per outage and error."""
@@ -440,7 +441,9 @@ class Watcher:
         items.update(
             ("review", r["id"])
             for r in (pr.get("reviews") or {}).get("nodes", [])
-            if r["state"] in {"APPROVED", "CHANGES_REQUESTED", "COMMENTED"}
+            if r["state"] in {"APPROVED", "CHANGES_REQUESTED"}
+            # GitHub represents standalone thread replies as empty-body reviews.
+            or (r["state"] == "COMMENTED" and (r.get("body") or "").strip())
         )
         items.update(
             (
@@ -474,11 +477,12 @@ class Watcher:
             # Deleting the latest status comment can expose an older verdict.
             if updated and updated >= self.gate_updates.get(n, EPOCH):
                 self.gate_updates[n] = updated
-                if comment_observation(gate, head, DEFAULT_BUSY).state in {
-                    "complete",
-                    "failed",
-                }:
-                    items.add(("gate", head, line))
+                gate_state = comment_observation(gate, head, DEFAULT_BUSY).state
+                run_key = (n, head)
+                if gate_state in {"queued", "running"}:
+                    self.gate_runs[run_key] = updated.isoformat()
+                elif gate_state in {"complete", "failed"}:
+                    items.add(("gate", head, self.gate_runs.get(run_key, ""), line))
             line = line[:70]
             if a.ignore_pending and re.search(a.gate_pending, line):
                 line = "review pending"

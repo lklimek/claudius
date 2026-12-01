@@ -303,7 +303,12 @@ def test_watch_oneshot_waits_past_removals_for_a_new_head(with_feed):
     removed = dict(
         reviewed,
         reviewDecision=None,
-        reviews={"nodes": [{"id": "R1", "state": "DISMISSED"}]},
+        reviews={
+            "nodes": [
+                {"id": "R1", "state": "DISMISSED"},
+                {"id": "reply", "state": "COMMENTED", "body": ""},
+            ]
+        },
         reviewThreads={"nodes": [dict(thread, isResolved=True), already_resolved]},
     )
     draft = dict(
@@ -354,15 +359,31 @@ def test_watch_detects_new_threads_and_verdicts_hidden_by_unchanged_summary():
             ]
         },
     )
+    body_review = dict(
+        submitted,
+        reviews={
+            "nodes": [
+                *submitted["reviews"]["nodes"],
+                {
+                    "id": "R3",
+                    "state": "COMMENTED",
+                    "body": "Additional review feedback",
+                },
+            ],
+        },
+    )
     fake = FakeGh(
-        graphql=[(0, json.dumps(row), "") for row in (pr, replacement, submitted)],
+        graphql=[
+            (0, json.dumps(row), "")
+            for row in (pr, replacement, submitted, body_review)
+        ],
         checks=(0, "[]", ""),
     )
     w = pw.Watcher(args("watch", "--quiet-init", "--probe-interval", "0"), fake)
     out = io.StringIO()
-    pw.watch(w, [1167], out=out, sleep=lambda _: None, max_passes=3)
+    pw.watch(w, [1167], out=out, sleep=lambda _: None, max_passes=4)
     lines = out.getvalue().splitlines()
-    assert len(lines) == 2 and lines[0] == lines[1]
+    assert len(lines) == 3 and len(set(lines)) == 1
 
 
 def test_watch_emits_once_per_failed_check_attempt():
@@ -581,7 +602,9 @@ def test_watch_ignores_progress_and_reports_new_gate_verdict(ignore_pending):
             gate("Final review complete — old verdict", 0),
             gate(None, 4),
             gate(verdict, 5),
-            gate("Could not complete the review", 6),
+            gate("Review in progress", 6),
+            gate(verdict, 7),
+            gate("Could not complete the review", 8),
         ]
     )
     opt = ["--ignore-pending"] if ignore_pending else []
@@ -598,8 +621,9 @@ def test_watch_ignores_progress_and_reports_new_gate_verdict(ignore_pending):
         fake,
     )
     out = io.StringIO()
-    pw.watch(w, [1167], out=out, sleep=lambda _: None, max_passes=7)
+    pw.watch(w, [1167], out=out, sleep=lambda _: None, max_passes=9)
     assert [row.rsplit("gate: ", 1)[1] for row in out.getvalue().splitlines()] == [
+        verdict,
         verdict,
         "Could not complete the review",
     ]
