@@ -27,14 +27,14 @@ Before sizing or dispatching workers, apply [git-and-github](../git-and-github/S
 ## Token Economy
 
 1. **Spawn discipline**: inline small/sequential work in the warm parent context. Spawn ONLY for genuinely parallel independent work, large scope (~20k+ output tokens, many files), or required context isolation.
-2. **Model capability (mandatory per dispatch)**: choose from the actual host catalog, respecting explicit user selections. Strong reasoning (Claude Opus at high effort where supported, or the model specified by [Routing](references/external-codex-dispatch.md#routing) when Codex is selected) is required for basic review, requirements/path analysis, security, architecture, and substantive implementation. Use a workhorse (Sonnet) for routine execution/docs and a lightweight model (Haiku) for mechanical work. Identity fallbacks match this: Opus for Claudius, Bilby, Nagatha, Diziet, Adams, Smythe; Sonnet for Marvin and Trillian — so a Marvin requirements/path pass must be dispatched with a strong model explicitly. Never downgrade the basic reviewer because the diff is small. **Security always gets the strong tier**: crypto, auth/key handling, network/transport, deserialization, untrusted input, dependency/version bumps, or a large/opaque diff. A passing vulnerability scan cannot replace reading changed dependency source. When unsure, tier up.
-3. **Read discipline**: Grep/Glob first, Read with offset/limit. Delegate unavoidably large fetches to a disposable sonnet subagent that returns a summary (`git-and-github` § Context Management).
+2. **Provider and model**: follow the user's current usage-limit and model instructions. Choose among providers available on the host and allowed by the user, project and review rules. Pick the cheapest adequate tier in the host catalog: lightweight (Haiku-class) for lookups and summaries of large files, workhorse for routine execution/docs. Strong reasoning is required for basic review, requirements/path analysis, security, architecture and substantive implementation. Security includes crypto, auth/key handling, network/transport, deserialization, untrusted input, dependency updates/audits, and large or opaque diffs. Tier up when adequacy is uncertain. Use high effort for strong reasoning where supported. Read dependency source even after a passing scan. When Codex is selected, apply [Routing](references/external-codex-dispatch.md#routing). Set the model explicitly. Identity fallbacks match this: Opus for Claudius, Bilby, Nagatha, Diziet, Adams, Smythe; Sonnet for Marvin and Trillian — so a Marvin requirements/path pass must be dispatched with a strong model explicitly.
+3. **Read discipline**: Grep/Glob first, Read with offset/limit. Delegate unavoidably large fetches for concise extraction (`git-and-github` § Context Management).
 4. **Coordinator context**: the inline-vs-spawn axis is bounded-vs-bulk, not small-vs-large. Inline only BOUNDED work; anything pulling in bulk or unbounded data (large files, logs, wide searches) goes to a disposable subagent so those bytes never enter the coordinator's context. For long sessions, summarise completed work to the tracking file and rely on compaction rather than carrying full history.
 
 ## Independent Verification
 
 1. Identify who performed the work being checked (implementation, review, or any other artifact), including its model/provider when known.
-2. If an alternative tool/provider is available, use it to verify that work (Codex → Claude, Claude → Codex).
+2. Use a different eligible provider for verification when available.
 3. For PRs covered by `review-changes` § Two-provider gate, dispatch the required pair of reviewers independently of the author and of each other.
 4. PR-comment verification workers get the `check-pr-comments` [verify-only brief](../check-pr-comments/references/verify-worker.md).
 
@@ -42,7 +42,7 @@ Before sizing or dispatching workers, apply [git-and-github](../git-and-github/S
 
 Before dispatching a high-capability worker, assemble a concise context packet proportional to the task. Reuse known context; bound discovery to what removes likely repeated searches. For a small, obvious task, existing paths and references may suffice; skip a separate discovery worker when its dispatch and handoff would cost more than direct execution.
 
-Use the coordinator for bounded lookups, or a reused/suitably cheaper worker for mechanical discovery under the dispatch rules above. Match capability to the work: locating files and extracting references can use a lightweight model; diagnosis, architecture decisions, and requirements/path analysis retain the strong-model requirement. Respect host availability and explicit model choices.
+Use the coordinator for bounded lookups, or a reused/suitably cheaper worker for mechanical discovery under the dispatch rules above. Choose its tier per § Token Economy.
 
 Supply the packet alongside the required brief and context digest:
 
@@ -65,7 +65,7 @@ Agents have NO conversation history. Every prompt MUST include:
 
 1. **Role/scope** — what to do, focus area. Development work: goal, acceptance criteria, and supporting context without prescribing the solution (§ Development-Work Delegation).
 2. **File list** — explicit paths or globs; for development work, supply discovered candidates as starting points (§ Context Preparation).
-3. **Output format** — structure, severity, where to write. Standalone agents write to `<tmpdir>/<agent-name>-report.md` (session dir: `mktemp -d /tmp/claudius-XXXXXX`); named teammates report via `SendMessage`. Each agent reports skills used.
+3. **Output format** — structure, severity, where to write. Standalone agents write to `<tmpdir>/<agent-name>-report.md` (session dir: `mktemp -d /tmp/claudius-XXXXXX`); named teammates report via `SendMessage`. Each agent reports skills used. For user decisions, give the user's language and point to [grand-admiral § User Decisions](../grand-admiral/SKILL.md#user-decisions).
 4. **Constraints** — what NOT to do.
 5. **Context digest** — goal, non-goals, operational profile (invocation, concurrency reality, failure cost, each with evidence), UX/DX priorities; `review-pr` § Context Digest. Unevidenced fields are `unknown`, never guessed.
 6. **Change visibility** — how to see what changed: `git diff` AND `git status` (untracked files are invisible to `git diff HEAD`), `git show`, or explicit paths.

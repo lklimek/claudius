@@ -16,8 +16,7 @@ Optional `codex-companion.mjs` bridge. Load the launcher instructions through `d
 
 ## When to Enlist Codex
 
-- **Opt-in**, or selected by the independent-verification/full-review rules. Native dispatch need not fail first.
-- **Non-coding roles stay native** unless the user or the verification/review rules select Codex. Role skills work on either host.
+Select Codex per [Token Economy](../SKILL.md#token-economy) and the applicable review rules. Role skills work on either host.
 
 ## Routing
 

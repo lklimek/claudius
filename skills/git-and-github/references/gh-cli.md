@@ -4,6 +4,10 @@ All GitHub API operations use the `gh` CLI and the wrapper scripts at `<plugin-r
 
 Full `gh` reference: <https://cli.github.com/manual/>
 
+## Quiet reads
+
+`gh` 2.106+ prints an eight-line `gh event listen` hint on stderr when viewing an open PR, with no config toggle. Add `2>/dev/null` to hint-emitting read-only calls in agent commands. Check the exit code of `gh` itself (use `--jq` or shell `pipefail`) and rerun failures with stderr visible.
+
 ## Creating a PR
 
 Check for a PR template first:

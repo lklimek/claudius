@@ -15,7 +15,9 @@ Per PR: one worktree and one owning implementer, reused for every round (`grand-
 2. **Internal review**: review the local diff, fix findings and re-review as needed (§ Internal review).
 3. **Push once**: the coordinator publishes the finished head per `git-and-github` § Before Every Push.
 4. **Bot round and CI**: after the final push and once the PR exists, request [expedited review](../git-and-github/references/reviewsys.md#work-and-requests) if Reviewsys is a reviewer. For other bots, skip a separate request if the push schedules their review. Observe the pushed head (§ Round close).
-5. **Decisions**: use `check-pr-comments` for every bot and human comment. Record each maintainer decision with its ID and thread links, then return to 1 when fixes are due.
+5. **Decisions**: use `check-pr-comments` for every bot and human comment. Record the maintainer's choice with its ID and thread links, then return to 1 when fixes are due.
+
+Use [grand-admiral § User Decisions](../grand-admiral/SKILL.md#user-decisions) for every maintainer question.
 
 Done = only maintainer actions remain: required local and external reviews complete with acceptable verdicts on the current head, its CI green, every comment decided and executed. Resolved threads alone prove no approval.
 
