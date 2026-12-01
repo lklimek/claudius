@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Wait for PR state changes; optionally check whether a review bot is working.
+"""Wait for new PR events; optionally check whether a review bot is working.
 
     pr_watch.py watch [options] <pr> [<pr> ...]
     pr_watch.py gate  [options] <pr>
@@ -455,7 +455,7 @@ class Watcher:
                 c.get("startedAt") or "",
             )
             for c in checks
-            if c.get("name") and c.get("bucket") in {"fail", "cancel"}
+            if c.get("name") and c.get("bucket") == "fail"
         )
         if hygiene:
             if a.ignore_pending:

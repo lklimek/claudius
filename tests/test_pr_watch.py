@@ -406,6 +406,7 @@ def test_watch_emits_once_per_failed_check_attempt():
     fake = gh(
         checks=[
             checks("pending", "1"),
+            checks("cancel", "0"),
             checks("fail", "1"),
             checks("pass", "1"),
             checks("fail", "1"),
@@ -414,7 +415,7 @@ def test_watch_emits_once_per_failed_check_attempt():
     )
     w = pw.Watcher(args("watch", "--quiet-init", "--probe-interval", "0"), fake)
     out = io.StringIO()
-    pw.watch(w, [1167], out=out, sleep=lambda _: None, max_passes=5)
+    pw.watch(w, [1167], out=out, sleep=lambda _: None, max_passes=6)
     assert [row.split(" || ")[1] for row in out.getvalue().splitlines()] == [
         "ci: lint=fail",
         "ci: lint=fail",
