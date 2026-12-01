@@ -80,5 +80,7 @@ ghsudo auto-detects the target org from `-R owner/repo` flags or the current rep
 
 ## Troubleshooting
 
+* `gh` 2.106+ prints an eight-line `gh event listen` hint on stderr when viewing an open PR, with no config toggle. For agent-run read-only calls, use `2>/dev/null` and check the exit code; rerun without redirection to diagnose a failure.
+
 * `gh` fails with network/connection errors -> sandbox is blocking `api.github.com`. Fix: add `"api.github.com"` to `sandbox.network.allowedDomains` in `settings.json`. Fallback: `dangerouslyDisableSandbox: true` on the Bash tool call.
 * `gh` fails with "Projects (classic)" GraphQL error -> `gh` version is outdated, upgrade needed.

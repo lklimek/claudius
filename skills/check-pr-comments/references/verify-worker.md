@@ -24,5 +24,5 @@ Send one block per ID to the coordinator (`SendMessage`):
 - Blocker gates tripped, or none.
 - Fix sketch and size: XS / S / M with an estimated line count.
 - Handled elsewhere: open PRs, issues, upstream, or `—`.
-- Effect of earlier user decisions on this item, if any.
+- Effect of earlier user decisions on this item, if any. In Interview or Table mode, include final decision text for each open choice per [grand-admiral § User Decisions](../../grand-admiral/SKILL.md#user-decisions) and step 4, ready to relay.
 - Ready reply text in English ending with the `git-and-github` attribution footer. When the disposition is the user's call, two replies: one for fix (marked "post only after the fix lands") and one for decline.
