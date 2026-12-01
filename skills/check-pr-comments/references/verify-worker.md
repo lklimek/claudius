@@ -13,10 +13,10 @@ Brief for the strong worker that runs step 3 when the coordinator delegates it. 
 
 Host mode uses [SKILL.md](../SKILL.md)'s single-reply override instead of the final reply bullet below.
 
-Send one block per ID to the coordinator (`SendMessage`). Outside host-supplied mode, lead with any decision still owed by the user per [grand-admiral § User Decisions](../../grand-admiral/SKILL.md#user-decisions) and step 4, using the user's language and the host's option limits. Put each detail below in the block once, either in the decision or as supporting evidence.
+Send one block per ID to the coordinator (`SendMessage`). Outside host-supplied mode, lead with any decision still owed by the user per [grand-admiral § User Decisions](../../grand-admiral/SKILL.md#user-decisions) and step 4, using the user's language and the host's option limits. The coordinator supplies any unpublished fix SHAs by ID. Put each detail below in the block once, either in the decision or as supporting evidence.
 
 - Thread node ID (`PRRT_*`) and the first comment's `databaseId`; review-body items give the review/comment URL instead.
-- Category slug (SKILL.md step 4 catalog).
+- Reviewer login and bot/human classification, plus category slug (SKILL.md step 4).
 - Verdict: valid / partly valid / invalid, with `file:line` evidence at the current head.
 - Pre-existing on the base branch: yes / no.
 - Architectural root cause: `no`, or the broader flaw with evidence and its other symptoms.
