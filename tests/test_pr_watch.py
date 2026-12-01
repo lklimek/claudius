@@ -130,7 +130,7 @@ def test_summarize_pr_tolerates_deleted_author():
         (False, "^nomatch$", "none"),
     ],
 )
-def test_summarize_checks(ignore_pending, want, expected):
+def test_reading_displays_selected_checks(ignore_pending, want, expected):
     checks = [
         {"name": "test", "bucket": "pass"},
         {"name": "lint", "bucket": "fail"},
@@ -138,7 +138,13 @@ def test_summarize_checks(ignore_pending, want, expected):
         {"name": "build", "bucket": "pending"},
         {"name": "docs", "bucket": "skipping"},
     ]
-    assert pw.summarize_checks(checks, want, ignore_pending) == expected
+    opts = ["--checks", want] if want else []
+    if ignore_pending:
+        opts.append("--ignore-pending")
+    w = pw.Watcher(
+        args("watch", *opts), gh(body="", checks=(0, json.dumps(checks), ""))
+    )
+    assert w.reading(1167).text.endswith(" || ci: " + expected)
 
 
 def test_legacy_feed_without_schema_is_unknown():
@@ -186,17 +192,17 @@ def test_review_sources_are_not_combined_into_false_completion(
 def test_reading_without_adapters():
     a = args("watch")
     expected = "state=OPEN decision=- draft=false unresolved=[] || ci: none"
-    assert pw.Watcher(a, gh(body="no block"), no_network).reading(1167) == expected
+    assert pw.Watcher(a, gh(body="no block"), no_network).reading(1167).text == expected
     # An empty description is a PR without a block, not a failed reading.
-    assert pw.Watcher(a, gh(body=""), no_network).reading(1167) == expected
+    assert pw.Watcher(a, gh(body=""), no_network).reading(1167).text == expected
 
 
 def test_reading_with_hygiene_and_gate_ignore_pending():
     a = args("watch", "--gate-bot", "thepastaclaw", "--ignore-pending")
     r = pw.Watcher(a, gh(), no_network).reading(1167)
-    assert "hygiene: # PR Hygiene;- [x] Bots" in r
-    assert "Build green" not in r
-    assert r.endswith("gate: ✅ Final review complete — no blockers")
+    assert "hygiene: # PR Hygiene;- [x] Bots" in r.text
+    assert "Build green" not in r.text
+    assert r.text.endswith("gate: ✅ Final review complete — no blockers")
 
 
 def test_reading_gate_pending_collapsed():
@@ -209,12 +215,14 @@ def test_reading_gate_pending_collapsed():
     comments = (0, "".join(json.dumps(x) + "\n" for x in rows), "")
     a = args("watch", "--gate-bot", "thepastaclaw", "--ignore-pending")
     r = pw.Watcher(a, gh(comments=comments), no_network).reading(1167)
-    assert r.endswith("gate: review pending")
+    assert r.text.endswith("gate: review pending")
 
 
-def test_reading_skips_stale_hygiene_head():
+def test_reading_omits_hygiene_for_an_older_head():
     pr = dict(PR, headRefOid="aaaaaaa" + "0" * 33)
-    assert pw.Watcher(args("watch"), gh(pr=pr), no_network).reading(1167) is None
+    reading = pw.Watcher(args("watch"), gh(pr=pr), no_network).reading(1167)
+    assert reading.head == pr["headRefOid"]
+    assert "hygiene:" not in reading.text
 
 
 @pytest.mark.parametrize(
@@ -243,13 +251,13 @@ def test_failed_fetch_is_skipped_and_reported(graphql, checks, err, capsys):
 def test_failing_checks_nonzero_exit_still_read():
     checks = (8, json.dumps([{"name": "lint", "bucket": "fail"}]), "")
     r = pw.Watcher(args("watch"), gh(body="x", checks=checks), no_network).reading(1167)
-    assert r.endswith("ci: lint=fail")
+    assert r.text.endswith("ci: lint=fail")
 
 
 def test_no_checks_reported_is_not_green():
     checks = (1, "", "no checks reported on the 'feat' branch")
     r = pw.Watcher(args("watch"), gh(body="x", checks=checks), no_network).reading(1167)
-    assert r.endswith("ci: none")
+    assert r.text.endswith("ci: none")
 
 
 def test_gate_comments_failure_skips_reading():
@@ -259,6 +267,10 @@ def test_gate_comments_failure_skips_reading():
 
 
 # --- watch loop ---------------------------------------------------------------
+
+
+def _new_reading(head="a", summary=None):
+    return pw.Reading(head, head if summary is None else summary, set())
 
 
 def _watch(extra, readings, passes=3):
@@ -271,15 +283,154 @@ def _watch(extra, readings, passes=3):
     return rc, out.getvalue().splitlines()
 
 
+@pytest.mark.parametrize("with_feed", [False, True])
+def test_watch_oneshot_waits_past_removals_for_a_new_head(with_feed):
+    thread = {
+        "id": "T1",
+        "isResolved": False,
+        "path": "src/file.py",
+        "line": 10,
+        "comments": {"nodes": []},
+    }
+    already_resolved = dict(thread, id="T0", isResolved=True)
+    reviewed = dict(
+        PR,
+        body="",
+        reviewDecision="CHANGES_REQUESTED",
+        reviews={"nodes": [{"id": "R1", "state": "CHANGES_REQUESTED"}]},
+        reviewThreads={"nodes": [thread, already_resolved]},
+    )
+    removed = dict(
+        reviewed,
+        reviewDecision=None,
+        reviews={
+            "nodes": [
+                {"id": "R1", "state": "DISMISSED"},
+                {"id": "reply", "state": "COMMENTED", "body": ""},
+            ]
+        },
+        reviewThreads={"nodes": [dict(thread, isResolved=True), already_resolved]},
+    )
+    draft = dict(
+        removed,
+        isDraft=True,
+        reviewThreads={"nodes": [dict(already_resolved, isResolved=False)]},
+    )
+    pushed = dict(draft, headRefOid="c" * 40)
+    fake = FakeGh(
+        graphql=[(0, json.dumps(pr), "") for pr in (reviewed, removed, draft, pushed)],
+        checks=[(8, '[{"name":"lint","bucket":"fail"}]', "")] + [(0, "[]", "")] * 3,
+    )
+    opts = ["--gate-feed-url", "https://feed.invalid"] if with_feed else []
+    w = pw.Watcher(
+        args("watch", "--quiet-init", "--oneshot", "--probe-interval", "0", *opts),
+        fake,
+        lambda _: None,
+    )
+    out = io.StringIO()
+    assert pw.watch(w, [1167], out=out, sleep=lambda _: None, max_passes=4) == 0
+    assert len(out.getvalue().splitlines()) == 1
+    assert w.heads[1167] == pushed["headRefOid"]
+    assert out.getvalue().startswith("PR1167 state=OPEN decision=- draft=true")
+
+
+def test_watch_detects_new_threads_and_verdicts_hidden_by_unchanged_summary():
+    old = {
+        "id": "T1",
+        "isResolved": False,
+        "path": "src/file.py",
+        "line": 10,
+        "comments": {"nodes": []},
+    }
+    pr = dict(
+        PR,
+        body="",
+        reviewDecision="CHANGES_REQUESTED",
+        reviews={"nodes": [{"id": "R1", "state": "CHANGES_REQUESTED"}]},
+        reviewThreads={"nodes": [old]},
+    )
+    replacement = dict(pr, reviewThreads={"nodes": [dict(old, id="T2")]})
+    submitted = dict(
+        replacement,
+        reviews={
+            "nodes": [
+                *pr["reviews"]["nodes"],
+                {"id": "R2", "state": "CHANGES_REQUESTED"},
+            ]
+        },
+    )
+    body_review = dict(
+        submitted,
+        reviews={
+            "nodes": [
+                *submitted["reviews"]["nodes"],
+                {
+                    "id": "R3",
+                    "state": "COMMENTED",
+                    "body": "Additional review feedback",
+                },
+            ],
+        },
+    )
+    fake = FakeGh(
+        graphql=[
+            (0, json.dumps(row), "")
+            for row in (pr, replacement, submitted, body_review)
+        ],
+        checks=(0, "[]", ""),
+    )
+    w = pw.Watcher(args("watch", "--quiet-init", "--probe-interval", "0"), fake)
+    out = io.StringIO()
+    pw.watch(w, [1167], out=out, sleep=lambda _: None, max_passes=4)
+    lines = out.getvalue().splitlines()
+    assert len(lines) == 3 and len(set(lines)) == 1
+
+
+def test_watch_emits_once_per_failed_check_attempt():
+    def checks(bucket, attempt):
+        return (
+            0,
+            json.dumps(
+                [
+                    {
+                        "name": "lint",
+                        "bucket": bucket,
+                        "link": "url",
+                        "startedAt": attempt,
+                    }
+                ]
+            ),
+            "",
+        )
+
+    fake = gh(
+        checks=[
+            checks("pending", "1"),
+            checks("cancel", "0"),
+            checks("fail", "1"),
+            checks("pass", "1"),
+            checks("fail", "1"),
+            checks("fail", "2"),
+        ],
+    )
+    w = pw.Watcher(args("watch", "--quiet-init", "--probe-interval", "0"), fake)
+    out = io.StringIO()
+    pw.watch(w, [1167], out=out, sleep=lambda _: None, max_passes=6)
+    assert [row.split(" || ")[1] for row in out.getvalue().splitlines()] == [
+        "ci: lint=fail",
+        "ci: lint=fail",
+    ]
+
+
 def test_watch_prints_changes_only():
-    rc, lines = _watch([], ["a", "a", "b"])
+    rc, lines = _watch([], [_new_reading(x) for x in ("a", "a", "b")])
     assert rc == 0 and lines == ["PR1167 a", "PR1167 b"]
 
 
 def test_watch_survives_malformed_response(capsys):
     a = args("watch", "--probe-interval", "0")
     w = pw.Watcher(a, FakeGh())
-    seq = iter([KeyError("reviewThreads"), "a"])
+    seq = iter([KeyError("reviewThreads"), _new_reading()])
 
     def reading(n):
         r = next(seq)
@@ -296,7 +447,9 @@ def test_watch_survives_malformed_response(capsys):
 
 def test_watch_quiet_init_oneshot_exits_on_first_change():
     rc, lines = _watch(
-        ["--quiet-init", "--oneshot"], ["a", None, "a", "b", "c"], passes=0
+        ["--quiet-init", "--oneshot"],
+        [_new_reading(), None, _new_reading(), _new_reading("b")],
+        passes=0,
     )
     assert rc == 0 and lines == ["PR1167 b"]
 
@@ -312,7 +465,7 @@ def test_feed_enriches_only_emitted_events_once_per_batch():
     )
     calls = []
     w = pw.Watcher(a, FakeGh(), lambda url: calls.append(url) or "{}")
-    sequence = iter(["a", "a", "a", "a", "b", "b"])
+    sequence = iter(_new_reading(x) for x in ("a", "a", "a", "a", "b", "b"))
     w.reading = lambda n: next(sequence)
     w.heads = {1: "a" * 40, 2: "b" * 40}
     out = io.StringIO()
@@ -330,7 +483,7 @@ def test_feed_failure_does_not_hide_a_github_event_or_create_new_events():
     )
     calls = []
     w = pw.Watcher(a, FakeGh(), lambda url: calls.append(url))
-    w.reading = lambda n: "changed"
+    w.reading = lambda n: _new_reading(summary="changed")
     w.heads[1167] = "a" * 40
     out = io.StringIO()
     pw.watch(w, [1167], out=out, sleep=lambda _: None, max_passes=3)
@@ -354,7 +507,7 @@ def test_head_change_emits_even_when_other_state_is_identical_with_feed():
 
     def reading(n):
         w.heads[n] = next(heads)
-        return "state=OPEN || ci: green"
+        return _new_reading(w.heads[n], "state=OPEN || ci: green")
 
     w.reading = reading
     out = io.StringIO()
@@ -377,7 +530,7 @@ def test_enrichment_exception_preserves_all_events_and_fetches_once():
         FakeGh(),
         broken,
     )
-    w.reading = lambda _: "github changed"
+    w.reading = lambda _: _new_reading(summary="github changed")
     w.heads = {1: None, 2: "a" * 40}
     out = io.StringIO()
     pw.watch(w, [1, 2], out=out, sleep=lambda _: None, max_passes=1)
@@ -425,13 +578,56 @@ def test_real_status_formats_use_current_commit_from_full_body(body, expected):
     assert len(gate[1].splitlines()) == 1
 
 
-def test_watch_ignore_pending_ci_settling_is_not_a_change():
-    s = "state=OPEN || ci: "
-    seq = [s + "none", s + "pending ignored", s + "green", s + "green || gate: done"]
-    _, lines = _watch(["--ignore-pending"], seq, passes=4)
-    assert lines == [f"PR1167 {seq[0]}", f"PR1167 {seq[3]}"]
-    _, lines = _watch([], seq, passes=4)
-    assert lines == [f"PR1167 {x}" for x in seq]
+@pytest.mark.parametrize("ignore_pending", [False, True])
+def test_watch_ignores_progress_and_reports_new_gate_verdict(ignore_pending):
+    def gate(line, minute):
+        rows = (
+            [
+                dict(
+                    COMMENT_ROWS[0],
+                    updated_at=f"2026-01-01T10:{minute:02d}:00Z",
+                    body=f"<!-- thepastaclaw-gate v1 -->\n{line} (commit {PR['headRefOid']})",
+                )
+            ]
+            if line
+            else []
+        )
+        return 0, "".join(json.dumps(row) + "\n" for row in rows), ""
+
+    verdict = "Final review complete — no blockers"
+    fake = gh(
+        comments=[
+            gate("Review not started", 1),
+            gate("Review in progress", 2),
+            gate(verdict, 3),
+            gate("Final review complete — old verdict", 0),
+            gate(None, 4),
+            gate(verdict, 5),
+            gate("Review in progress", 6),
+            gate(verdict, 7),
+            gate("Could not complete the review", 8),
+        ]
+    )
+    opt = ["--ignore-pending"] if ignore_pending else []
+    w = pw.Watcher(
+        args(
+            "watch",
+            "--quiet-init",
+            "--probe-interval",
+            "0",
+            "--gate-bot",
+            "thepastaclaw",
+            *opt,
+        ),
+        fake,
+    )
+    out = io.StringIO()
+    pw.watch(w, [1167], out=out, sleep=lambda _: None, max_passes=9)
+    assert [row.rsplit("gate: ", 1)[1] for row in out.getvalue().splitlines()] == [
+        verdict,
+        verdict,
+        "Could not complete the review",
+    ]
 
 
 # --- CLI ----------------------------------------------------------------------
@@ -630,7 +826,7 @@ def test_watch_oneshot_keeps_waiting_while_one_pr_fetches():
         if n == 1:
             w.warn(n, "pull request: HTTP 502")
             return None
-        return "a"
+        return _new_reading()
 
     w.reading = reading
     passes = pw.ONESHOT_FAILED_READS + 2
@@ -640,7 +836,7 @@ def test_watch_oneshot_keeps_waiting_while_one_pr_fetches():
 
 def test_watch_reports_a_repeated_outage_after_recovery(capsys):
     w = pw.Watcher(args("watch", "--probe-interval", "0"), FakeGh())
-    seq = iter([None, "a", None, "a", None])
+    seq = iter([None, _new_reading(), None, _new_reading(), None])
 
     def reading(n):
         r = next(seq)
@@ -747,7 +943,7 @@ def _probe_watch(hits, ticks, *extra):
     w = pw.Watcher(args("watch", "--interval", "120", *extra), FakeGh())
     probes, reads = iter(hits), []
     w.probe = lambda n: next(probes)
-    w.reading = lambda n: reads.append(len(reads)) or str(len(reads))
+    w.reading = lambda n: reads.append(len(reads)) or _new_reading(str(len(reads)))
     pw.watch(w, [1167], out=io.StringIO(), sleep=lambda s: None, max_passes=ticks)
     return reads
 
@@ -763,7 +959,7 @@ def test_probe_interval_zero_or_not_below_interval_disables_probes():
     for v in ("0", "120", "300"):
         w = pw.Watcher(args("watch", "--probe-interval", v), FakeGh())
         w.probe = lambda n: pytest.fail("probed")
-        w.reading = lambda n: "a"
+        w.reading = lambda n: _new_reading()
         pw.watch(w, [1167], out=io.StringIO(), sleep=lambda s: None, max_passes=2)
 
 
@@ -792,6 +988,7 @@ def test_gate_cli_default_marker_with_differently_cased_bot(capsys):
 
 def _thread(login, line, resolved=False):
     return {
+        "id": f"{login}-{line}",
         "isResolved": resolved,
         "path": "src/a.rs",
         "line": line,
@@ -821,7 +1018,8 @@ def test_review_threads_followed_across_pages():
         checks=(0, "[]", ""),
     )
     r = pw.Watcher(args("watch"), fake, no_network).reading(1167)
-    assert "unresolved=[late-bot@a.rs:7]" in r
+    assert "unresolved=[late-bot@a.rs:7]" in r.text
+    assert ("thread", "late-bot-7") in r.items
     gql = [c for c in fake.calls if c[1] == "graphql"]
     assert "c=C1" in gql[1] and not any(x.startswith("c=") for x in gql[0])
 
@@ -844,7 +1042,7 @@ def test_full_readings_at_most_interval_apart():
         a = args("watch", "--interval", "120", "--probe-interval", probe)
         w, now, reads = pw.Watcher(a, FakeGh()), [0.0], []
         w.probe = lambda n: False
-        w.reading = lambda n: reads.append(now[0]) or "a"
+        w.reading = lambda n: reads.append(now[0]) or _new_reading()
 
         def sleep(s):
             now[0] += s
