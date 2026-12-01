@@ -6,7 +6,7 @@ Full `gh` reference: <https://cli.github.com/manual/>
 
 ## Quiet reads
 
-`gh` 2.106+ prints an eight-line `gh event listen` hint on stderr when viewing an open PR, with no config toggle. Add `2>/dev/null` to hint-emitting read-only calls in agent commands, check their exit code, and rerun failures with stderr visible.
+`gh` 2.106+ prints an eight-line `gh event listen` hint on stderr when viewing an open PR, with no config toggle. Add `2>/dev/null` to hint-emitting read-only calls in agent commands. Check the exit code of `gh` itself (use `--jq` or shell `pipefail`) and rerun failures with stderr visible.
 
 ## Creating a PR
 
@@ -83,7 +83,6 @@ ghsudo auto-detects the target org from `-R owner/repo` flags or the current rep
 - Exit code 3 -> no GUI and no terminal available. Inform the user.
 
 ## Troubleshooting
-
 
 * `gh` fails with network/connection errors -> sandbox is blocking `api.github.com`. Fix: add `"api.github.com"` to `sandbox.network.allowedDomains` in `settings.json`. Fallback: `dangerouslyDisableSandbox: true` on the Bash tool call.
 * `gh` fails with "Projects (classic)" GraphQL error -> `gh` version is outdated, upgrade needed.

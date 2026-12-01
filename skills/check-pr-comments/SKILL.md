@@ -29,7 +29,7 @@ State the mode in one line.
 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-list-review-threads.sh <owner/repo> <pr>     # review threads + isResolved
 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-fetch-review-comments.sh <owner/repo> <pr>   # inline comments (path, line, body, html_url)
 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-fetch-reviews.sh <owner/repo> <pr>           # review summaries
-gh pr view <pr> -R <owner/repo> --json comments 2>/dev/null   # PR-level comments
+gh pr view <pr> -R <owner/repo> --json comments     # PR-level comments
 ```
 
 Apply [Quiet reads](../git-and-github/references/gh-cli.md#quiet-reads). All four reads must succeed — review bodies and PR comments can carry requests with no inline thread. Carry `isResolved` forward per thread — step 3 skips already-resolved ones in chat-only checks; report/table-file checks assess them independently. The wrappers paginate to the end.
