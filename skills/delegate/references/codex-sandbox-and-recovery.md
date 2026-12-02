@@ -4,6 +4,7 @@ Optional external Codex launcher mechanics, loaded through `delegate`. Applies t
 
 ## Contents
 
+- Safety Refusals
 - Sandbox Modes
 - `workspace-write` Config
 - Git Commit in a Linked Worktree — Status
@@ -12,6 +13,10 @@ Optional external Codex launcher mechanics, loaded through `delegate`. Applies t
 - Same-`--cwd` Collisions
 - Harness Kills of a Backgrounded Task
 - Broker Recovery
+
+## Safety Refusals
+
+Retry technical failures (process, sandbox, network, or broker errors) using the recovery steps below. A model or API safety decline ends that brief across providers, models, and phrasings. Record the pass as incomplete with the reason. Keep exploit-development briefs out of automatic retries.
 
 ## Sandbox Modes
 
