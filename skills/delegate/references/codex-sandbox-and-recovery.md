@@ -16,7 +16,7 @@ Optional external Codex launcher mechanics, loaded through `delegate`. Applies t
 
 ## Safety Refusals
 
-Retry technical failures using the recovery steps below. Treat a safety refusal as terminal for that brief across models and phrasings, and record the pass as incomplete. Keep exploit-development briefs out of automatic retries.
+Retry technical failures (process, sandbox, network, or broker errors) using the recovery steps below. A model or API safety decline ends that brief across providers, models, and phrasings. Record the pass as incomplete with the reason. Keep exploit-development briefs out of automatic retries.
 
 ## Sandbox Modes
 

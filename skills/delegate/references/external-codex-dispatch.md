@@ -23,9 +23,9 @@ Select Codex per [Token Economy](../SKILL.md#token-economy) and the applicable r
 Apply this policy before dispatching to Codex. Honor any explicit user model choice. Set the model and `high` effort explicitly.
 
 - **Sol by default** for routine implementation, contained reviews, docs, and mechanical work.
-- **Astra only for hard problems**: hard security work (audits, auth/crypto/secrets, vulnerability triage or remediation, dependency security review), architecture/design decisions, deep root-cause diagnosis, or tricky correctness (concurrency, consensus/state machines, financial/crypto math, subtle invariants).
-- **Daybreak for defensive security review otherwise routed to Sol.** Select the newest Daybreak entry supporting `high` from the host catalog, using `gpt-daybreak-blue-latest` where listed. Retain Astra for reviews that require its tier. Report Daybreak unavailability under the review's coverage rules.
-- For Sol or Astra, run [the resolver](../../../scripts/codex_model.py) with the selected family at dispatch time. It reads `$CODEX_HOME/models_cache.json` (default `~/.codex/models_cache.json`) and warns when it uses its pinned fallback.
+- **Astra only for hard problems**: security work (audits, auth/crypto/secrets, vulnerability triage or remediation, dependency security review), architecture/design decisions, deep root-cause diagnosis, or tricky correctness (concurrency, consensus/state machines, financial/crypto math, subtle invariants).
+- **Daybreak for defensive security review otherwise routed to Sol**, such as a focused defensive check in a routine, contained review. The Astra rule above takes precedence. In `$CODEX_HOME/models_cache.json` (default `~/.codex/models_cache.json`), use the listed latest Daybreak alias supporting `high` (for example `gpt-daybreak-blue-latest`), or resolve the newest listed Daybreak supporting `high` if no such alias is listed. If neither is available, mark the pass incomplete.
+- For Sol or Astra, run [the resolver](../../../scripts/codex_model.py) with the selected family at dispatch time. It reads the same catalog and warns when it uses its pinned fallback.
 
 ## Direct Dispatch
 

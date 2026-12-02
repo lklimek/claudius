@@ -19,9 +19,9 @@ Reuse complete independent reviews, or share in-flight ones, only for identical 
 
 ### Two-provider gate
 
-PRs touching concurrency, service lifecycle or shutdown, payments or credits, or state machines require two independent reviewers from different providers (Claude, Codex, or agy). Both cover the whole PR at the same current base and head SHAs. In either mode, count reviewers with complete whole-PR coverage and fill any gaps in the pair. Keep the review incomplete until both are done, even if one says MERGEABLE.
+PRs touching concurrency, service lifecycle or shutdown, payments or credits, or state machines require two independent reviewers from different providers (Claude, Codex, or agy). Both cover the whole PR at the same current base and head SHAs. In either mode, count reviewers with complete whole-PR coverage and fill eligible gaps in the pair. Keep the review incomplete until both are done, even if one says MERGEABLE.
 
-Count Daybreak, Sol, and Astra as one provider (Codex). Use [Codex model routing](../delegate/references/external-codex-dispatch.md#routing) when assigning the pass. Apply [Safety Refusals](../delegate/references/codex-sandbox-and-recovery.md#safety-refusals) when counting completed coverage.
+Count Daybreak, Sol, and Astra as one provider (Codex). Use [Codex model routing](../delegate/references/external-codex-dispatch.md#routing) when assigning the pass. A [safety refusal](../delegate/references/codex-sandbox-and-recovery.md#safety-refusals) ends the brief and leaves a gap to report.
 
 The invoking coordinator runs §1–§5. An assigned Adams or Marvin reviewer runs only its pass (§ Reviewer pass, § Specialist passes) and never dispatches peers or re-enters this workflow.
 
