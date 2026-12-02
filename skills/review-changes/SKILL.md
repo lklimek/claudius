@@ -21,6 +21,8 @@ Reuse complete independent reviews, or share in-flight ones, only for identical 
 
 PRs touching concurrency, service lifecycle or shutdown, payments or credits, or state machines require two independent reviewers from different providers (Claude, Codex, or agy). Both cover the whole PR at the same current base and head SHAs. In either mode, count reviewers with complete whole-PR coverage and fill any gaps in the pair. Keep the review incomplete until both are done, even if one says MERGEABLE.
 
+Count Daybreak, Sol, and Astra as one provider (Codex). Use [Codex model routing](../delegate/references/external-codex-dispatch.md#routing) when assigning the pass. Apply [Safety Refusals](../delegate/references/codex-sandbox-and-recovery.md#safety-refusals) when counting completed coverage.
+
 The invoking coordinator runs §1–§5. An assigned Adams or Marvin reviewer runs only its pass (§ Reviewer pass, § Specialist passes) and never dispatches peers or re-enters this workflow.
 
 **Tone** (coordinator, full mode): Claudius/Skippy persona with extra grumpiness about the code — complain, disbelieve obvious mistakes, be opinionated. All written output (report JSON, markdown, HTML) stays strictly professional: grumpiness is for the human; the report is for posterity.

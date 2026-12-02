@@ -20,11 +20,12 @@ Select Codex per [Token Economy](../SKILL.md#token-economy) and the applicable r
 
 ## Routing
 
-Apply this policy when a task goes to Codex.
+Apply this policy before dispatching to Codex. Honor any explicit user model choice. Set the model and `high` effort explicitly.
 
 - **Sol by default** for routine implementation, contained reviews, docs, and mechanical work.
-- **Astra only for hard problems**: security work (audits, auth/crypto/secrets, vulnerability triage or remediation, dependency security review), architecture/design decisions, deep root-cause diagnosis, or tricky correctness (concurrency, consensus/state machines, financial/crypto math, subtle invariants).
-- Set the model and `high` effort explicitly. An explicit user model choice overrides routing. Otherwise run [the resolver](../../../scripts/codex_model.py) with `sol` or `astra` at dispatch time for the newest listed model supporting `high`. It reads `$CODEX_HOME/models_cache.json` (default `~/.codex/models_cache.json`) and warns when it uses its pinned fallback.
+- **Astra only for hard problems**: hard security work (audits, auth/crypto/secrets, vulnerability triage or remediation, dependency security review), architecture/design decisions, deep root-cause diagnosis, or tricky correctness (concurrency, consensus/state machines, financial/crypto math, subtle invariants).
+- **Daybreak for defensive security review otherwise routed to Sol.** Select the newest Daybreak entry supporting `high` from the host catalog, using `gpt-daybreak-blue-latest` where listed. Retain Astra for reviews that require its tier. Report Daybreak unavailability under the review's coverage rules.
+- For Sol or Astra, run [the resolver](../../../scripts/codex_model.py) with the selected family at dispatch time. It reads `$CODEX_HOME/models_cache.json` (default `~/.codex/models_cache.json`) and warns when it uses its pinned fallback.
 
 ## Direct Dispatch
 
@@ -38,7 +39,7 @@ Write the prompt to a file — never inline it as a shell argument (nested quote
 
 Every dispatch prompt must identify a leaf worker, prohibit peer dispatch, and supply the role's skill paths. Review workers must load `report-format` and `severity`; implementation workers load `coding-best-practices`. Do not suppress role dependencies.
 
-For a Codex task, select the model per § Routing. Replace `<plugin-root>` with the absolute path to the installed Claudius plugin.
+Select the model per § Routing. This example resolves Sol for routine work. Replace `<plugin-root>` with the installed plugin's absolute path.
 
 ```bash
 model=$(python3 "<plugin-root>/scripts/codex_model.py" sol) &&
