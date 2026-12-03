@@ -17,7 +17,7 @@ A pre-created worktree can vanish mid-session (cause unconfirmed), silently fall
 
 ## Post-wave
 
-Enumerate worktrees → verify commits → cherry-pick/merge into the feature branch → run the contributing agents' scopes → clean up (`git worktree remove` + `prune`).
+Enumerate worktrees → verify commits → integrate per `grand-admiral` § Worktree Isolation (native stacks: cherry-pick or fast-forward) → run the contributing agents' scopes → clean up (`git worktree remove` + `prune`).
 
 - Never remove a worktree with uncommitted or unmerged work.
 - Verify the current branch before cherry-picking and again after cleanup — `git worktree remove` can leave the session on the worktree's branch.
