@@ -1,16 +1,16 @@
 ---
 name: merge-base
-description: "This skill should be used when the user asks to \"merge the base branch\", \"update this feature branch from base\", or resolve conflicts while merging base into a feature branch. It merges (never rebases) the remote base, resolves conflicts without waiting for approval, and reports the resolutions and behavioral risk."
+description: "This skill should be used when the user asks to \"merge the base branch\", \"update this feature branch from base\", or resolve conflicts while merging base into a feature branch. It merges the remote base into ordinary or manual-stack branches and routes native stacks to their linear update procedure."
 allowed-tools: Read, Grep, Glob, Edit, Write, Bash(git branch --show-current), Bash(git status*), Bash(git rev-parse *), Bash(git fetch --all --prune), Bash(git symbolic-ref refs/remotes/origin/HEAD*), Bash(git merge-base *), Bash(git log *), Bash(git diff *), Bash(git merge *), Bash(git add *), Bash(git commit --no-edit), Bash(gh pr view *)
 ---
 
 # Merge Base Branch
 
-Merge the remote base branch into the current feature branch: pre-merge analysis, conflict resolution, behavioral change report. **Native stacked PR** (`git-and-github` [stacked-prs.md](../git-and-github/references/stacked-prs.md) § Detect the kind): stop without merging and update it per that file instead — a merge commit blocks the stack's merge. **Output**: summaries only — never dump raw diffs, file contents, or initial state unless asked.
+Merge the remote base branch into the current feature branch: pre-merge analysis, conflict resolution, behavioral change report. **Before syncing**, detect [native stack membership](../git-and-github/references/stacked-prs.md#detect-the-kind), including the bottom layer. For a native layer, skip all merge steps. The coordinator follows the [linear update or repair procedure](../git-and-github/references/stacked-prs.md#native-stacks); delegated workers stop and report. **Output**: summaries only — never dump raw diffs, file contents, or initial state unless asked.
 
 ## 1. Sync
 
-`git fetch --all --prune`, then merge the branch's own upstream if it has one (`git merge --no-edit @{upstream}`). **Never rebase; never `git pull`** (its `--upload-pack` runs arbitrary code). Conflicts here are resolved per step 4.
+`git fetch --all --prune`, then merge the branch's own upstream if it has one (`git merge --no-edit @{upstream}`). **For ordinary and manual-stack branches, merge only. Never `git pull`** (its `--upload-pack` runs arbitrary code). Conflicts here are resolved per step 4.
 
 ## 2. Base Branch
 

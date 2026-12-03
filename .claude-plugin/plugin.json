@@ -1,6 +1,6 @@
 {
   "name": "claudius",
-  "version": "13.17.0",
+  "version": "13.17.1",
   "description": "Development workflow skills for Claude Code and Codex, with basic and full code review",
   "author": {
     "name": "lklimek",
