@@ -6,7 +6,7 @@ allowed-tools: Read, Grep, Glob, Edit, Write, Bash(git branch --show-current), B
 
 # Merge Base Branch
 
-Merge the remote base branch into the current feature branch: pre-merge analysis, conflict resolution, behavioral change report. **Before syncing**, detect [native stack membership](../git-and-github/references/stacked-prs.md#detect-the-kind), including the bottom layer. For a native layer, use the [linear update or repair procedure](../git-and-github/references/stacked-prs.md#native-stacks) and skip all merge steps. **Output**: summaries only — never dump raw diffs, file contents, or initial state unless asked.
+Merge the remote base branch into the current feature branch: pre-merge analysis, conflict resolution, behavioral change report. **Before syncing**, detect [native stack membership](../git-and-github/references/stacked-prs.md#detect-the-kind), including the bottom layer. For a native layer, skip all merge steps. The coordinator follows the [linear update or repair procedure](../git-and-github/references/stacked-prs.md#native-stacks); delegated workers stop and report. **Output**: summaries only — never dump raw diffs, file contents, or initial state unless asked.
 
 ## 1. Sync
 
