@@ -39,7 +39,7 @@ Create feature branches; NEVER commit to a base branch. [Conventional commits](h
 
 **Finish the change locally.** After integrating the base, commit and validate the complete change on a clean worktree. Run the required independent review against the intended base and local head (§ Creating a PR, [pr-fleet](../pr-fleet/SKILL.md) § Internal review, and `coding-best-practices` § Workflow Discipline). Commit all required fixes and re-review as needed until coverage is complete and the final PR diff is cleared. Before pushing, recheck bot activity, fetch the base again and confirm the worktree is clean. For required reviews, match the base and head SHAs and, on creation, the planned title and body. Re-validate and re-review if any reviewed input changes. The coordinator pushes the cleared head once per request or bot round.
 
-**Stacked PRs**: identify native membership even for the bottom PR targeting trunk. Read [stacked-prs.md](references/stacked-prs.md) before creating or updating a stack layer. The gate uses the layer's immediate base.
+**Stacked PRs**: identify native membership even for the bottom PR targeting trunk. Read [stacked-prs.md](references/stacked-prs.md) before creating, updating, or merging a stack layer. The gate uses the layer's immediate base.
 
 ## Commit, Push, PR Workflow
 
