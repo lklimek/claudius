@@ -23,8 +23,9 @@ Select Codex per [Token Economy](../SKILL.md#token-economy) and the applicable r
 Apply this policy to native Codex workers and external jobs. Set the model and effort explicitly before dispatch.
 
 - **Astra at high effort or higher** for every job that writes code or performs a review. This includes implementation, fixes, refactors, tests, mixed jobs, and all defensive security reviews. Use Astra for other hard tasks when needed.
-- **Sol is auxiliary only**: lookups, summaries, routine prose, and mechanical non-code work. Daybreak may be selected for read-only defensive investigation outside a review. Neither writes code or reviews. A safety refusal still ends the brief.
-- Resolve the selected Astra model at dispatch time with [`codex_model.py astra`](../../../scripts/codex_model.py). A missing or unsuitable catalog, pinned-fallback warning, or account access denial makes Astra unavailable for code or review. Report the reason, including Trusted Access restrictions when applicable. Use an eligible strong Claude model at high effort or stop and report the incomplete work. Never substitute Sol or Daybreak. For Sol auxiliary work, resolve `codex_model.py sol`.
+- **Sol is auxiliary only**: lookups, summaries, routine prose, and mechanical non-code work.
+- **Daybreak is for explicitly requested read-only defensive investigation outside review.** From `$CODEX_HOME/models_cache.json` (default `~/.codex/models_cache.json`), use the listed latest Daybreak alias supporting `high` (e.g. `gpt-daybreak-blue-latest`) or the newest listed Daybreak supporting `high`. If neither is available, report the gap. A safety refusal ends the brief across providers, models, and phrasings. Report why it is incomplete.
+- Resolve the selected Astra model at dispatch time with [`codex_model.py astra`](../../../scripts/codex_model.py). A missing or unsuitable catalog, pinned-fallback warning, or account access denial makes Astra unavailable for code or review. Report the reason, including Trusted Access restrictions when applicable, before using an eligible strong Claude model at high effort or stopping. Never substitute Sol or Daybreak. For Sol auxiliary work, resolve `codex_model.py sol`.
 
 ## Direct Dispatch
 
@@ -38,7 +39,7 @@ Write the prompt to a file — never inline it as a shell argument (nested quote
 
 Every dispatch prompt must identify a leaf worker, prohibit peer dispatch, and supply the role's skill paths. Review workers must load `report-format` and `severity`; implementation workers load `coding-best-practices`. Do not suppress role dependencies.
 
-For this write job, run `python3 <plugin-root>/scripts/codex_model.py astra` first. Continue only on a successful, catalog-resolved result. Set `model` to that printed slug.
+For this write job, run `python3 <plugin-root>/scripts/codex_model.py astra` first. Check stderr even on exit 0. Continue only on a successful result without a pinned-fallback warning, then set `model` to the printed slug.
 
 ```bash
 node "$CODEX_ROOT/scripts/codex-companion.mjs" task \
