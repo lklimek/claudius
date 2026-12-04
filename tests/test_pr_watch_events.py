@@ -2,6 +2,7 @@
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -11,6 +12,30 @@ import pytest
 
 WATCH = Path(__file__).resolve().parents[1] / "scripts" / "pr_watch.py"
 EVENT = "com.github.pull_request.review.submitted.v1"
+
+INTERRUPT_SPAWN = """
+import os
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+watch = Path(sys.argv.pop(1))
+sys.path.insert(0, str(watch.parent))
+from pr_watch import main
+
+original_popen = subprocess.Popen
+
+def interrupt_listener(args, *positional, **kwargs):
+    child = original_popen(args, *positional, **kwargs)
+    if args[:3] == ["gh", "event", "listen"]:
+        (Path(os.environ["FAKE_PATH"]) / "spawned").write_text(str(child.pid))
+        signal.raise_signal(signal.SIGTERM)
+    return child
+
+subprocess.Popen = interrupt_listener
+sys.exit(main())
+"""
 
 FAKE_GH = r"""
 import json
@@ -43,6 +68,9 @@ if args[:2] == ["event", "listen"]:
         print(os.getpid(), file=log)
     assert args[args.index("--jq") + 1] == ".type"
     (root / "listen-args").write_text(json.dumps(args))
+    if mode == "startup-interrupted":
+        time.sleep(60)
+        sys.exit()
     if mode == "forbidden":
         sys.exit("HTTP 403: Event subscriptions are not enabled for this account")
     if mode == "unsupported":
@@ -125,6 +153,8 @@ def fake_watch(tmp_path, monkeypatch):
         ]
         if oneshot:
             args.append("--oneshot")
+        if mode == "startup-interrupted":
+            args[1:1] = ["-c", INTERRUPT_SPAWN]
         return subprocess.Popen(
             args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
         )
@@ -204,3 +234,18 @@ def test_sigterm_reaps_listener(fake_watch, tmp_path):
         assert proc.returncode == 143, stderr
     with pytest.raises(ProcessLookupError):
         os.kill(int(listener.read_text()), 0)
+
+
+def test_sigterm_during_listener_spawn_reaps_child(fake_watch, tmp_path):
+    with fake_watch("startup-interrupted", "30", oneshot=False) as proc:
+        _, stderr = wait(proc)
+        assert proc.returncode == 143, stderr
+    pid = int((tmp_path / "spawned").read_text())
+    try:
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+    finally:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass

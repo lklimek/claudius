@@ -27,6 +27,14 @@ DISCONNECTED = (
 )
 
 
+def _reap(process: subprocess.Popen, timeout: float) -> None:
+    try:
+        process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
 class EventStreams:
     def __init__(self, repo: str) -> None:
         self.repo = repo
@@ -35,6 +43,19 @@ class EventStreams:
         self.ready: set[int] = set()
         self.pending: set[int] = set()
         self.condition = threading.Condition()
+        self._starting = False
+        self._pending_sigterm: int | None = None
+
+    def on_sigterm(self, signum: int, _frame) -> None:
+        self._pending_sigterm = signum
+        if not self._starting:
+            self._raise_pending_sigterm()
+
+    def _raise_pending_sigterm(self) -> None:
+        signum = self._pending_sigterm
+        if signum is not None:
+            self._pending_sigterm = None
+            raise SystemExit(128 + signum)
 
     def start(self, pr: int, url: str) -> None:
         expected = f"https://github.com/{self.repo}/pull/{pr}"
@@ -43,30 +64,46 @@ class EventStreams:
         self.attempted.add(pr)
         # gh reuses the same account/PR/event-types subscription across runs.
         # Deleting it would break other watchers using it until it expires.
+        # Defer SIGTERM while Popen returns its handle and startup owns it.
+        self._starting = True
         try:
-            process = subprocess.Popen(
-                [
-                    "gh",
-                    "event",
-                    "listen",
-                    "--resource",
-                    url,
-                    "--event",
-                    ",".join(EVENT_TYPES),
-                    "--follow",
-                    "--jq",
-                    ".type",
-                ],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                encoding="utf-8",
-                errors="replace",
-            )
-        except OSError:
-            return
-        reader = threading.Thread(target=self._read, args=(pr, process), daemon=True)
-        self.listeners.append((process, reader))
+            try:
+                process = subprocess.Popen(
+                    [
+                        "gh",
+                        "event",
+                        "listen",
+                        "--resource",
+                        url,
+                        "--event",
+                        ",".join(EVENT_TYPES),
+                        "--follow",
+                        "--jq",
+                        ".type",
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+            except OSError:
+                return
+            try:
+                self._raise_pending_sigterm()
+                reader = threading.Thread(
+                    target=self._read, args=(pr, process), daemon=True
+                )
+                self._raise_pending_sigterm()
+                self.listeners.append((process, reader))
+            except BaseException:
+                process.terminate()
+                _reap(process, 2)
+                process.stdout.close()
+                raise
+        finally:
+            self._starting = False
+            self._raise_pending_sigterm()
         try:
             reader.start()
         except RuntimeError:
@@ -111,10 +148,8 @@ class EventStreams:
             process.terminate()
         deadline = time.monotonic() + 2
         for process, reader in self.listeners:
-            try:
-                process.wait(timeout=max(0, deadline - time.monotonic()))
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-            if reader.ident is not None:
+            _reap(process, max(0, deadline - time.monotonic()))
+            if reader.ident is None:
+                process.stdout.close()
+            else:
                 reader.join(timeout=max(0, deadline - time.monotonic()))

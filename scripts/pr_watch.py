@@ -596,10 +596,6 @@ def watch(
             pending, ready = streams.wait(max(0, poll_at - time.monotonic()))
 
 
-def stop_on_sigterm(signum, frame) -> None:
-    raise SystemExit(128 + signum)
-
-
 def parse_args(argv: list) -> argparse.Namespace:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument(
@@ -704,7 +700,7 @@ def main(
         if a.no_events:
             return watch(w, a.prs)
         streams = EventStreams(a.repo)
-        previous = signal.signal(signal.SIGTERM, stop_on_sigterm)
+        previous = signal.signal(signal.SIGTERM, streams.on_sigterm)
         try:
             return watch(w, a.prs, streams=streams)
         finally:
