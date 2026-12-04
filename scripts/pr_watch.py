@@ -4,9 +4,10 @@
     pr_watch.py watch [options] <pr> [<pr> ...]
     pr_watch.py gate  [options] <pr>
 
-``watch`` takes a full reading of each PR every ``--interval`` seconds and
-prints one line per PR with a new head, unresolved thread, submitted verdict or
-review body, failed check attempt, or current-head gate verdict. Items
+``watch`` uses GitHub Event Streams to trigger full readings when available and
+keeps polling for missed and uncovered changes. It prints one line per PR with
+a new head, unresolved thread, submitted verdict or review body, failed check
+attempt, or current-head gate verdict. Items
 already observed in this run and removals do not emit. The first successful
 reading prints unless ``--quiet-init`` is set. Lines show the current PR state,
 review decision, draft flag, unresolved threads, checks and configured adapters.
@@ -15,7 +16,9 @@ review decision, draft flag, unresolved threads, checks and configured adapters.
 Every ``--probe-interval`` seconds in between, conditional REST requests on the
 PR's issue record, its last-read head's check runs and statuses, and (with a
 gate bot) the first comment page cost no rate limit on a 304. A changed endpoint
-triggers an early full reading.
+triggers an early full reading. Polling uses ``--interval`` and
+``--probe-interval`` as usual unless a listener is attached, when both cadences
+are doubled. ``--no-events`` uses polling alone.
 
 ``gate`` prints ``feed: ...`` and ``gate: <updated_at> <status line>`` and exits
 3 for observed running work, 0 for known non-running work, 2 for unknown evidence
@@ -40,6 +43,7 @@ import argparse
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -47,6 +51,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable, Optional
 
+from pr_watch_events import EventStreams
 from review_feed import (
     Observation,
     SnapshotClient,
@@ -66,7 +71,7 @@ HYGIENE_RE = re.compile(r"pr-hygiene:start(.*?)pr-hygiene:end", re.S)
 HYGIENE_SHA_RE = re.compile(r"^# PR Hygiene · `([0-9a-f]+)`")
 THREADS_QUERY = (
     "query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){"
-    "pullRequest(number:$n){body headRefOid isDraft state reviewDecision "
+    "pullRequest(number:$n){url body headRefOid isDraft state reviewDecision "
     "reviews(last:100){nodes{id state body}} "
     "reviewThreads(first:100,after:$c){pageInfo{hasNextPage endCursor} "
     "nodes{id isResolved path line comments(first:1){nodes{author{login}}}}}}}}"
@@ -250,6 +255,7 @@ class Watcher:
         self.failed: set = set()
         self.etags: dict = {}  # pr -> {endpoint: etag}; "" = endpoint failed
         self.heads: dict = {}
+        self.urls: dict[int, str] = {}
         self.gates: dict = {}
         self.gate_updates: dict[int, datetime] = {}
         self.gate_runs: dict[tuple[int, str], str] = {}
@@ -406,6 +412,8 @@ class Watcher:
         if pr is None:
             return None
         head, state = summarize_pr(pr)
+        if isinstance(pr.get("url"), str):
+            self.urls[n] = pr["url"]
         self.heads[n] = head
         hygiene, hsha = parse_hygiene(pr.get("body") or "")
         # The body can still describe the previous head right after a push.
@@ -501,34 +509,46 @@ def watch(
     out=sys.stdout,
     sleep: Callable[[float], None] = time.sleep,
     max_passes: int = 0,
+    streams: EventStreams | None = None,
 ) -> int:
-    """Poll for new events until oneshot or max_passes stops the watch."""
+    """Read on stream wakeups and on a polling schedule independent of them."""
     interval, step = w.a.interval, w.a.probe_interval
     if not 0 < step < interval:
         step = interval
     per_full = max(1, int(interval // step)) if step else 1
     last_head: dict[int, str] = {}
     seen: dict[int, set[tuple[str, ...]]] = {}
-    since_full: dict = {}  # pr -> ticks since its last full reading
+    prs = list(dict.fromkeys(prs))
+    last_poll: dict[int, int] = {}
+    tick = 0
+    poll_at = 0.0
+    pending: set[int] = set()
+    ready: set[int] = set()
     fails = dict.fromkeys(prs, 0)
     passes = 0
     while True:
+        polling = streams is None or time.monotonic() >= poll_at
         changed = False
         feed_read, feed_raw = False, None
         for n in prs:
-            due = since_full.get(n, per_full) >= per_full
-            if step < interval:
-                hit = w.probe(n)  # also refreshes the baseline before a due reading
-                if not (due or hit):
-                    since_full[n] += 1
-                    continue
-            since_full[n] = 1
+            due = False
+            if polling:
+                scale = 2 if n in ready else 1
+                due = n not in last_poll or tick - last_poll[n] >= per_full * scale
+                if step < interval and (due or tick % scale == 0):
+                    due = w.probe(n) or due  # refresh the baseline before a due read
+                if due:
+                    last_poll[n] = tick
+            if not due and n not in pending:
+                continue
             w.failed.discard(n)
             try:
                 cur = w.reading(n)
             except Exception as e:  # malformed response: a failed reading
                 w.warn(n, f"{type(e).__name__}: {e}")
                 cur = None
+            if streams is not None and n in w.urls:
+                streams.start(n, w.urls[n])
             if n in w.failed:
                 fails[n] += 1
             else:
@@ -565,7 +585,17 @@ def watch(
             return EXIT_FAIL
         if (w.a.oneshot and changed) or (max_passes and passes >= max_passes):
             return 0
-        sleep(step)
+        if polling:
+            tick += 1
+            poll_at = time.monotonic() + step
+        if streams is None:
+            sleep(step)
+        else:
+            pending, ready = streams.wait(max(0, poll_at - time.monotonic()))
+
+
+def stop_on_sigterm(signum, frame) -> None:
+    raise SystemExit(128 + signum)
 
 
 def parse_args(argv: list) -> argparse.Namespace:
@@ -637,6 +667,11 @@ def parse_args(argv: list) -> argparse.Namespace:
         help="seconds between free conditional probes; 0 or >= --interval disables "
         "them (env PR_WATCH_PROBE_INTERVAL; default 30)",
     )
+    w.add_argument(
+        "--no-events",
+        action="store_true",
+        help="use polling alone, without GitHub Event Streams",
+    )
     g = sub.add_parser("gate", parents=[common], help="is the gate bot reviewing now")
     g.add_argument("pr", type=int)
     g.add_argument(
@@ -664,7 +699,15 @@ def main(
         return EXIT_FAIL
     w = Watcher(a, run, fetch)
     if a.cmd == "watch":
-        return watch(w, a.prs)
+        if a.no_events:
+            return watch(w, a.prs)
+        streams = EventStreams(a.repo)
+        previous = signal.signal(signal.SIGTERM, stop_on_sigterm)
+        try:
+            return watch(w, a.prs, streams=streams)
+        finally:
+            streams.close()
+            signal.signal(signal.SIGTERM, previous)
     if not a.gate_bot:
         print("pr_watch: gate needs --gate-bot or GATE_BOT", file=sys.stderr)
         return EXIT_FAIL

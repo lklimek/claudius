@@ -1,0 +1,199 @@
+"""Drive the watcher CLI with a fake gh executable and no network."""
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+WATCH = Path(__file__).resolve().parents[1] / "scripts" / "pr_watch.py"
+EVENT = "com.github.pull_request.review.submitted.v1"
+
+FAKE_GH = r"""
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+args = sys.argv[1:]
+mode = os.environ["FAKE_MODE"]
+root = Path(os.environ["FAKE_PATH"])
+reads = root / "reads"
+review = root / "review"
+
+def read_count():
+    return len(reads.read_text().splitlines()) if reads.exists() else 0
+
+def wait_for_reads(count):
+    deadline = time.monotonic() + 5
+    while read_count() < count:
+        if time.monotonic() >= deadline:
+            raise TimeoutError("watcher did not read")
+        time.sleep(0.01)
+
+def event():
+    print(json.dumps({"id": "delivery", "type": EVENT}), flush=True)
+
+if args[:2] == ["event", "listen"]:
+    (root / "listener").write_text(str(os.getpid()))
+    (root / "listen-args").write_text(json.dumps(args))
+    if mode == "forbidden":
+        sys.exit("HTTP 403: Event subscriptions are not enabled for this account")
+    if mode == "unsupported":
+        sys.exit('unknown command "event" for "gh"')
+    if mode == "limit":
+        sys.exit("HTTP 422: Subscription limit exceeded")
+    print("Listening for events.", file=sys.stderr, flush=True)
+    wait_for_reads(2)
+    if mode in {"death", "disconnect"}:
+        if mode == "death":
+            sys.exit(8)
+        print("Event stream closed, reconnecting.", file=sys.stderr, flush=True)
+    if mode == "duplicate":
+        event()
+        wait_for_reads(3)
+        event()
+        wait_for_reads(4)
+    if mode in {"wake", "duplicate"}:
+        review.touch()
+        event()
+    time.sleep(60)
+elif args[:2] == ["api", "graphql"]:
+    with reads.open("a") as log:
+        print(time.monotonic(), file=log)
+    fallback = mode in {"forbidden", "limit", "unsupported", "opt-out", "enterprise"}
+    if review.exists() or fallback and read_count() >= 3 or (
+        mode == "healthy" and read_count() >= 4
+    ) or (
+        mode in {"death", "disconnect"} and read_count() >= 5
+    ):
+        reviews = [{"id": "review-id", "state": "APPROVED", "body": ""}]
+    else:
+        reviews = []
+    host = "enterprise.example" if mode == "enterprise" else "github.com"
+    print(json.dumps({
+        "url": f"https://{host}/example/demo/pull/42",
+        "headRefOid": "a" * 40,
+        "state": "OPEN",
+        "isDraft": False,
+        "reviewDecision": "APPROVED" if reviews else None,
+        "reviewThreads": {"nodes": []},
+        "reviews": {"nodes": reviews},
+        "body": "",
+    }))
+elif args[:2] == ["pr", "checks"]:
+    print("[]")
+else:
+    sys.exit(f"unexpected gh arguments: {args}")
+"""
+
+
+@pytest.fixture
+def fake_watch(tmp_path, monkeypatch):
+    gh = tmp_path / "gh"
+    gh.write_text(f"#!{sys.executable}\nEVENT = {EVENT!r}\n{FAKE_GH}")
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("FAKE_PATH", str(tmp_path))
+    for name in ("GATE_BOT", "GATE_FEED_URL", "GATE_MARKER"):
+        monkeypatch.delenv(name, raising=False)
+
+    def launch(mode, interval, *options, oneshot=True):
+        monkeypatch.setenv("FAKE_MODE", mode)
+        args = [
+            sys.executable,
+            str(WATCH),
+            "watch",
+            "--repo",
+            "example/demo",
+            "--quiet-init",
+            "--interval",
+            interval,
+            "--probe-interval",
+            "0",
+            *options,
+            "42",
+        ]
+        if oneshot:
+            args.append("--oneshot")
+        return subprocess.Popen(
+            args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+        )
+
+    return launch
+
+
+def wait(proc, timeout=7):
+    try:
+        return proc.communicate(timeout=timeout)
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.communicate(timeout=3)
+
+
+@pytest.mark.parametrize(("mode", "read_count"), [("wake", 3), ("duplicate", 5)])
+def test_stream_reads_on_wake_and_never_emits_a_duplicate(
+    fake_watch, tmp_path, mode, read_count
+):
+    with fake_watch(mode, "30", "42") as proc:
+        stdout, stderr = wait(proc)
+        assert proc.returncode == 0, stderr
+    assert len(stdout.splitlines()) == 1
+    assert "decision=APPROVED" in stdout
+    assert len((tmp_path / "reads").read_text().splitlines()) == read_count
+    cmd = json.loads((tmp_path / "listen-args").read_text())
+    assert cmd[:2] == ["event", "listen"]
+    assert cmd[cmd.index("--resource") + 1] == "https://github.com/example/demo/pull/42"
+    assert EVENT in cmd[cmd.index("--event") + 1]
+    with pytest.raises(ProcessLookupError):
+        os.kill(int((tmp_path / "listener").read_text()), 0)
+
+
+@pytest.mark.parametrize(
+    "mode", ["forbidden", "unsupported", "limit", "death", "disconnect"]
+)
+def test_stream_failure_falls_back_to_polling(fake_watch, tmp_path, mode):
+    with fake_watch(mode, "0.35") as proc:
+        stdout, stderr = wait(proc)
+        assert proc.returncode == 0, stderr
+    assert (tmp_path / "listener").is_file()
+    assert "decision=APPROVED" in stdout
+    reads = [float(line) for line in (tmp_path / "reads").read_text().splitlines()]
+    assert reads[-1] - reads[-2] < 0.65
+
+
+@pytest.mark.parametrize("mode", ["opt-out", "enterprise"])
+def test_poll_only_never_starts_listener(fake_watch, tmp_path, mode):
+    options = ["--no-events"] if mode == "opt-out" else []
+    with fake_watch(mode, "0.10", *options) as proc:
+        stdout, stderr = wait(proc)
+        assert proc.returncode == 0, stderr
+    assert "decision=APPROVED" in stdout
+    assert not (tmp_path / "listener").exists()
+
+
+def test_healthy_stream_keeps_slower_polling(fake_watch, tmp_path):
+    with fake_watch("healthy", "0.35") as proc:
+        stdout, stderr = wait(proc)
+        assert proc.returncode == 0, stderr
+    assert "decision=APPROVED" in stdout
+    reads = [float(line) for line in (tmp_path / "reads").read_text().splitlines()]
+    assert reads[-1] - reads[-2] >= 0.65
+
+
+def test_sigterm_reaps_listener(fake_watch, tmp_path):
+    with fake_watch("quiet", "30", oneshot=False) as proc:
+        deadline = time.monotonic() + 5
+        listener = tmp_path / "listener"
+        while not listener.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        proc.terminate()
+        _, stderr = wait(proc)
+        assert proc.returncode == 143, stderr
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(listener.read_text()), 0)
