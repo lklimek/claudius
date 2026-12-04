@@ -36,10 +36,12 @@ def wait_for_reads(count):
         time.sleep(0.01)
 
 def event():
-    print(json.dumps({"id": "delivery", "type": EVENT}), flush=True)
+    print(EVENT, flush=True)
 
 if args[:2] == ["event", "listen"]:
-    (root / "listener").write_text(str(os.getpid()))
+    with (root / "listeners").open("a") as log:
+        print(os.getpid(), file=log)
+    assert args[args.index("--jq") + 1] == ".type"
     (root / "listen-args").write_text(json.dumps(args))
     if mode == "forbidden":
         sys.exit("HTTP 403: Event subscriptions are not enabled for this account")
@@ -49,10 +51,13 @@ if args[:2] == ["event", "listen"]:
         sys.exit("HTTP 422: Subscription limit exceeded")
     print("Listening for events.", file=sys.stderr, flush=True)
     wait_for_reads(2)
-    if mode in {"death", "disconnect"}:
+    if mode in {"death", "disconnect", "expired"}:
         if mode == "death":
             sys.exit(8)
-        print("Event stream closed, reconnecting.", file=sys.stderr, flush=True)
+        if mode == "expired":
+            print("Subscription expired, creating it again.", file=sys.stderr, flush=True)
+        else:
+            print("Event stream closed, reconnecting.", file=sys.stderr, flush=True)
     if mode == "duplicate":
         event()
         wait_for_reads(3)
@@ -69,7 +74,7 @@ elif args[:2] == ["api", "graphql"]:
     if review.exists() or fallback and read_count() >= 3 or (
         mode == "healthy" and read_count() >= 4
     ) or (
-        mode in {"death", "disconnect"} and read_count() >= 5
+        mode in {"death", "disconnect", "expired"} and read_count() >= 5
     ):
         reviews = [{"id": "review-id", "state": "APPROVED", "body": ""}]
     else:
@@ -150,18 +155,20 @@ def test_stream_reads_on_wake_and_never_emits_a_duplicate(
     assert cmd[:2] == ["event", "listen"]
     assert cmd[cmd.index("--resource") + 1] == "https://github.com/example/demo/pull/42"
     assert EVENT in cmd[cmd.index("--event") + 1]
+    pids = (tmp_path / "listeners").read_text().splitlines()
+    assert len(pids) == 1
     with pytest.raises(ProcessLookupError):
-        os.kill(int((tmp_path / "listener").read_text()), 0)
+        os.kill(int(pids[0]), 0)
 
 
 @pytest.mark.parametrize(
-    "mode", ["forbidden", "unsupported", "limit", "death", "disconnect"]
+    "mode", ["forbidden", "unsupported", "limit", "death", "disconnect", "expired"]
 )
 def test_stream_failure_falls_back_to_polling(fake_watch, tmp_path, mode):
     with fake_watch(mode, "0.35") as proc:
         stdout, stderr = wait(proc)
         assert proc.returncode == 0, stderr
-    assert (tmp_path / "listener").is_file()
+    assert (tmp_path / "listeners").is_file()
     assert "decision=APPROVED" in stdout
     reads = [float(line) for line in (tmp_path / "reads").read_text().splitlines()]
     assert reads[-1] - reads[-2] < 0.65
@@ -174,22 +181,22 @@ def test_poll_only_never_starts_listener(fake_watch, tmp_path, mode):
         stdout, stderr = wait(proc)
         assert proc.returncode == 0, stderr
     assert "decision=APPROVED" in stdout
-    assert not (tmp_path / "listener").exists()
+    assert not (tmp_path / "listeners").exists()
 
 
 def test_healthy_stream_keeps_slower_polling(fake_watch, tmp_path):
-    with fake_watch("healthy", "0.35") as proc:
+    with fake_watch("healthy", "0.60") as proc:
         stdout, stderr = wait(proc)
         assert proc.returncode == 0, stderr
     assert "decision=APPROVED" in stdout
     reads = [float(line) for line in (tmp_path / "reads").read_text().splitlines()]
-    assert reads[-1] - reads[-2] >= 0.65
+    assert reads[-1] - reads[-2] >= 1.05
 
 
 def test_sigterm_reaps_listener(fake_watch, tmp_path):
     with fake_watch("quiet", "30", oneshot=False) as proc:
         deadline = time.monotonic() + 5
-        listener = tmp_path / "listener"
+        listener = tmp_path / "listeners"
         while not listener.exists() and time.monotonic() < deadline:
             time.sleep(0.01)
         proc.terminate()

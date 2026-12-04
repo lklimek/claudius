@@ -547,8 +547,6 @@ def watch(
             except Exception as e:  # malformed response: a failed reading
                 w.warn(n, f"{type(e).__name__}: {e}")
                 cur = None
-            if streams is not None and n in w.urls:
-                streams.start(n, w.urls[n])
             if n in w.failed:
                 fails[n] += 1
             else:
@@ -585,6 +583,10 @@ def watch(
             return EXIT_FAIL
         if (w.a.oneshot and changed) or (max_passes and passes >= max_passes):
             return 0
+        if streams is not None:
+            for n in prs:
+                if n in w.urls:
+                    streams.start(n, w.urls[n])
         if polling:
             tick += 1
             poll_at = time.monotonic() + step
@@ -706,8 +708,11 @@ def main(
         try:
             return watch(w, a.prs, streams=streams)
         finally:
-            streams.close()
-            signal.signal(signal.SIGTERM, previous)
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            try:
+                streams.close()
+            finally:
+                signal.signal(signal.SIGTERM, previous)
     if not a.gate_bot:
         print("pr_watch: gate needs --gate-bot or GATE_BOT", file=sys.stderr)
         return EXIT_FAIL

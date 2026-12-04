@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import subprocess
 import threading
 import time
@@ -51,10 +50,12 @@ class EventStreams:
                     "event",
                     "listen",
                     "--resource",
-                    expected,
+                    url,
                     "--event",
                     ",".join(EVENT_TYPES),
                     "--follow",
+                    "--jq",
+                    ".type",
                 ],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
@@ -66,7 +67,11 @@ class EventStreams:
             return
         reader = threading.Thread(target=self._read, args=(pr, process), daemon=True)
         self.listeners.append((process, reader))
-        reader.start()
+        try:
+            reader.start()
+        except RuntimeError:
+            process.terminate()
+            process.stdout.close()
 
     def _notify(self, pr: int, ready: bool | None = None) -> None:
         with self.condition:
@@ -89,13 +94,8 @@ class EventStreams:
                         self._notify(pr, True)
                     elif line.startswith(DISCONNECTED):
                         self._notify(pr, False)
-                    elif line.startswith("{"):
-                        try:
-                            event = json.loads(line)
-                        except ValueError:
-                            continue
-                        if isinstance(event, dict) and event.get("type") in EVENT_TYPES:
-                            self._notify(pr)
+                    elif line in EVENT_TYPES:  # gh --jq .type emits one short line.
+                        self._notify(pr)
         finally:
             self._notify(pr, False)
             process.wait()
