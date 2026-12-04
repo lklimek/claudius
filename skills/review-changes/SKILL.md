@@ -17,11 +17,13 @@ Arguments: `[basic|full|validate] [scope|report.json]` — scope e.g. "feat/zk b
 
 Reuse complete independent reviews, or share in-flight ones, only for identical repository, base/head SHAs, scope, mode, requirements/prior decisions and local content. Incremental review needs explicit opt-in, a complete baseline and coverage of changed paths/interactions. It may supplement a required whole-PR review.
 
+All substantive review passes, including inline and validation passes, use eligible models from [delegate § Token Economy](../delegate/SKILL.md#token-economy). Codex reviewers require Astra at high effort or higher. Gemini reviewers require Neon. Auxiliary outputs do not satisfy a review pass.
+
 ### Two-provider gate
 
 PRs touching concurrency, service lifecycle or shutdown, payments or credits, or state machines require two independent reviewers from different providers (Claude, Codex, or agy). Both cover the whole PR at the same current base and head SHAs. In either mode, count reviewers with complete whole-PR coverage and fill eligible gaps in the pair. Keep the review incomplete until both are done, even if one says MERGEABLE.
 
-Count Daybreak, Sol, and Astra as one provider (Codex). Use [Codex model routing](../delegate/references/external-codex-dispatch.md#routing) when assigning the pass. A [safety refusal](../delegate/references/codex-sandbox-and-recovery.md#safety-refusals) ends the brief and leaves a gap to report.
+Count distinct eligible providers, regardless of model version. An unavailable or ineligible model leaves a gap until an eligible independent provider completes it. A [safety refusal](../delegate/references/codex-sandbox-and-recovery.md#safety-refusals) ends the brief and leaves a gap to report.
 
 The invoking coordinator runs §1–§5. An assigned Adams or Marvin reviewer runs only its pass (§ Reviewer pass, § Specialist passes) and never dispatches peers or re-enters this workflow.
 
