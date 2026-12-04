@@ -16,7 +16,7 @@ Always include all three, including for tiny diffs. Documentation-heavy changes 
 
 Assign Marvin's `qa` Reviewer pass the whole PR in every full review, including when specialists have file scopes and optional reviewers are unavailable. When the `review-changes` § Two-provider gate applies, require a second individual whole-PR Reviewer pass from a different provider. An unavailable required reviewer leaves coverage incomplete.
 
-Add Codex and Aga (Google Antigravity) when available for whole-PR Reviewer passes. A pass assigned to the required pair also fills that role. Use `qa-codex` and `qa-agy` as their producer labels. Load `delegate` § External Antigravity launcher for Aga. Name skipped optional reviewers and incomplete passes in the executive summary. Keep all core passes above.
+Add eligible Codex and Aga (Google Antigravity) models per `review-changes` § Modes for whole-PR Reviewer passes when available. A pass assigned to the required pair also fills that role. Use `qa-codex` and `qa-agy` as their producer labels. Load `delegate` § External Antigravity launcher for Aga. Name skipped optional reviewers and incomplete passes in the executive summary. Keep all core passes above.
 
 ## Agent prompts
 

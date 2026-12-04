@@ -40,7 +40,7 @@ Skip when `git rev-parse HEAD` already equals the PR head (e.g. a CI checkout). 
 
 ## 3. Verify Each Comment Against Current Code
 
-Apply [delegate](../delegate/SKILL.md) § Independent Verification to the review comments. A delegated verification worker gets the [verify-only brief](references/verify-worker.md).
+Apply [delegate](../delegate/SKILL.md) § Independent Verification and § Token Economy to substantive verification of review comments. A delegated verification worker gets the [verify-only brief](references/verify-worker.md).
 
 **Chat-only checks trust GitHub's resolved status:** classify `isResolved: true` threads as **Resolved** and skip verification. For a requested report/table file, assess their current code too, keeping GitHub `thread_state` independent from the assessment per `report-format`. Never reopen or re-resolve an already-resolved thread automatically.
 

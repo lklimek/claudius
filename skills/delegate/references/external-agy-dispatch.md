@@ -5,11 +5,10 @@ Optional `agy` (Google Antigravity CLI) dispatch. Load through `delegate` only w
 ## When to Enlist Aga
 
 - **Opt-in**, or selected by the review rules (`review-changes` full mode adds her as a reviewer).
-- **Available** when `agy models` lists `gemini-4-neon-high`; otherwise tell the user she was skipped and why.
 
 ## Model
 
-`--model gemini-4-neon-high` (Gemini 4 Neon at high effort). The effort is part of the model ID; `agy` rejects `--effort` for Neon.
+Code and reviews require Neon. Verify `agy models` lists `gemini-4-neon-high` and pass it with `--model`. Its effort is part of the ID. If Neon is unavailable, tell the user and leave that pass incomplete or use another eligible provider. Other Gemini models are auxiliary only.
 
 ## Dispatch
 

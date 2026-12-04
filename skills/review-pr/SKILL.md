@@ -10,7 +10,7 @@ Run in the coordinator context. Arguments: `<PR> [basic|full]` or local inputs `
 
 ## 1. Gather PR Context
 
-Load `/claudius:git-and-github`. For a published head, fetch PR metadata, files and diff per [pr-review.md](../git-and-github/references/pr-review.md) § Get PR Context. For local mode, use the planned title/body and `git diff <base>...<head>` for changed files and hunks. Pass those exact SHAs to every reviewer. In basic mode, the reviewer or coordinator runs Pass C.
+Load `/claudius:git-and-github`. For a published head, fetch PR metadata, files and diff per [pr-review.md](../git-and-github/references/pr-review.md) § Get PR Context. For local mode, use the planned title/body and `git diff <base>...<head>` for changed files and hunks. Pass those exact SHAs to every reviewer. In basic mode, an eligible reviewer or coordinator runs Pass C under [review-changes](../review-changes/SKILL.md) § Modes.
 
 ### Context Digest
 
@@ -53,7 +53,7 @@ Audit whether the diff **functionally delivers** what the PR's self-description 
 
 ### Audit axes
 
-Run all three with at most one finding per axis trigger (per promise on Axis 2). Verify the behavior the code delivers against the claim. In basic mode the coordinator or an assigned reviewer covers all axes. Full mode permits additional per-axis workers.
+Run all three with at most one finding per axis trigger (per promise on Axis 2). Verify the behavior the code delivers against the claim. In basic mode an eligible coordinator or assigned reviewer covers all axes. Full mode permits additional per-axis workers.
 
 **Before scoring**, Read `${CLAUDE_PLUGIN_ROOT}/skills/severity/SKILL.md` and `${CLAUDE_PLUGIN_ROOT}/skills/severity/references/merge-classification.md` (skip what this session already loaded) — Pass C assigns floats and `merge_class` itself, and no agent preloads those rules for the coordinator.
 
