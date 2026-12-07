@@ -30,6 +30,7 @@ Write `<reviewer>-coverage.md` beside the findings, even for a clean pass:
 - Requirements, each acceptance criterion its own row: source → implementation/path evidence → verified, violated, or unresolved.
 - Changed units: entry points → intermediate calls → outcomes/sinks, with `file:line`, branch/state conditions, and verification evidence.
 - Unresolved paths, unavailable dependencies, unexecuted checks, and justified equivalent-path groupings.
+- **Stale-statement sweep** (Reviewer pass): queries run and hits. A missing sweep makes the status **incomplete**.
 - **Considered, not filed**: at most 10 one-line items — a suspicion examined and dropped, with the reason.
 - Status: **complete**, **incomplete**, or **not applicable** for executable paths, with the reason. A path left untraced that ends in user-visible state, persistence, exit status, or signing makes it **incomplete**.
 
