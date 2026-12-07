@@ -20,12 +20,15 @@ Select Codex per [Token Economy](../SKILL.md#token-economy) and the applicable r
 
 ## Routing
 
-Apply this policy before dispatching to Codex. Honor any explicit user model choice. Set the model and `high` effort explicitly.
+Apply this policy to native Codex workers and external jobs. Honor any explicit user model choice. Set the model and effort explicitly.
 
-- **Sol by default** for routine implementation, contained reviews, docs, and mechanical work.
-- **Astra only for hard problems**: security work (audits, auth/crypto/secrets, vulnerability triage or remediation, dependency security review), architecture/design decisions, deep root-cause diagnosis, or tricky correctness (concurrency, consensus/state machines, financial/crypto math, subtle invariants).
-- **Daybreak for defensive security review otherwise routed to Sol**, such as a focused defensive check in a routine, contained review. The Astra rule above takes precedence. In `$CODEX_HOME/models_cache.json` (default `~/.codex/models_cache.json`), use the listed latest Daybreak alias supporting `high` (for example `gpt-daybreak-blue-latest`), or resolve the newest listed Daybreak supporting `high` if no such alias is listed. If neither is available, mark the pass incomplete.
-- For Sol or Astra, run [the resolver](../../../scripts/codex_model.py) with the selected family at dispatch time. It reads the same catalog and warns when it uses its pinned fallback.
+- **Sol `high` by default for code**: few-file changes, bug fixes with a clear repro, tests, refactors, docs, dependency bumps, lint. **Sol `xhigh`** for large (many files or several hundred changed code lines) or moderate-risk work.
+- **Astra `high`** for cross-crate root cause, architecture and planning, concurrency, security, crypto, consensus, wallet or funds code, and large ambiguous specs.
+- **Every Codex review uses Astra `high` or higher**, whatever its size.
+- **Daybreak on safety refusal, once**: when Sol or Astra declines any task (reviews and security or exploit work included) on safety or security policy grounds (not a technical failure), reroute the same brief to Daybreak at `high`. From `$CODEX_HOME/models_cache.json` (default `~/.codex/models_cache.json`), use the listed latest Daybreak alias supporting `high` (for example `gpt-daybreak-blue-latest`), else the newest listed Daybreak supporting `high`. If none is listed or Daybreak declines or fails, stop and report to the user; never try other models.
+- **Escalation**: Sol gets at most 2 fix rounds (self-fix, test, CI, or review); Astra takes over from round 3. Hand over to Astra at once when Sol reports a blocker or the diff shows one; models under-report blockers. Astra continues from Sol's diff and logs, not from scratch. After a failed Astra `high` then `xhigh` attempt, park the task for the user.
+- **Log every attempt** in the task's [tracking file](../SKILL.md#tracking): model, effort, first pass or escalation, trigger, outcome.
+- Resolve Sol or Astra at dispatch time with [the resolver](../../../scripts/codex_model.py) and the selected family. Check stderr even on exit 0. A missing or unsuitable catalog, pinned-fallback warning, or account access denial makes that model unavailable. Report the reason, including Trusted Access restrictions for Astra, then use an eligible strong Claude model at high effort or stop. Never substitute Sol or Daybreak for an unavailable Astra.
 
 ## Direct Dispatch
 

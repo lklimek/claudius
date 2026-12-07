@@ -16,7 +16,7 @@ Optional external Codex launcher mechanics, loaded through `delegate`. Applies t
 
 ## Safety Refusals
 
-Retry technical failures (process, sandbox, network, or broker errors) using the recovery steps below. A model or API safety decline ends that brief across providers, models, and phrasings. Record the pass as incomplete with the reason. Keep exploit-development briefs out of automatic retries.
+Retry technical failures (process, sandbox, network, or broker errors) using the recovery steps below. A Sol or Astra safety decline escalates once to Daybreak per sibling `external-codex-dispatch.md` § Routing. A Daybreak decline or failure, or any other safety decline, ends that brief across providers, models, and phrasings: stop, record the pass as incomplete with the reason, and report to the user.
 
 ## Sandbox Modes
 

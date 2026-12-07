@@ -27,7 +27,7 @@ Before sizing or dispatching workers, apply [git-and-github](../git-and-github/S
 ## Token Economy
 
 1. **Spawn discipline**: inline small/sequential work in the warm parent context. Spawn ONLY for genuinely parallel independent work, large scope (~20k+ output tokens, many files), or required context isolation.
-2. **Provider and model**: follow the user's current usage-limit and model instructions. Choose among providers available on the host and allowed by the user, project and review rules. Pick the cheapest adequate tier in the host catalog: lightweight (Haiku-class) for lookups and summaries of large files, workhorse for routine execution/docs. Strong reasoning is required for basic review, requirements/path analysis, security, architecture and substantive implementation. Security includes crypto, auth/key handling, network/transport, deserialization, untrusted input, dependency updates/audits, and large or opaque diffs. Tier up when adequacy is uncertain. Use high effort for strong reasoning where supported. Read dependency source even after a passing scan. When Codex is selected, apply [Routing](references/external-codex-dispatch.md#routing). Set the model explicitly. Identity fallbacks match this: Opus for Claudius, Bilby, Nagatha, Diziet, Adams, Smythe; Sonnet for Marvin and Trillian — so a Marvin requirements/path pass must be dispatched with a strong model explicitly.
+2. **Provider and model**: follow the user's current usage-limit and model instructions. Choose among providers available on the host and allowed by the user, project and review rules. Pick the cheapest adequate tier in the host catalog: lightweight (Haiku-class) for lookups and summaries of large files, workhorse for routine execution/docs. Strong reasoning is required for basic review, requirements/path analysis, security, architecture and substantive implementation. Security includes crypto, auth/key handling, network/transport, deserialization, untrusted input, dependency updates/audits, and large or opaque diffs. Tier up when adequacy is uncertain. Use high effort for strong reasoning where supported. Read dependency source even after a passing scan. When Codex is selected, apply [Codex routing](references/external-codex-dispatch.md#routing), including native workers. Gemini code and reviews require [Neon](references/external-agy-dispatch.md#model). Set the model explicitly. Identity fallbacks match this: Opus for Claudius, Bilby, Nagatha, Diziet, Adams, Smythe; Sonnet for Marvin and Trillian — so a Marvin requirements/path pass must be dispatched with a strong model explicitly.
 3. **Read discipline**: Grep/Glob first, Read with offset/limit. Delegate unavoidably large fetches for concise extraction (`git-and-github` § Context Management).
 4. **Coordinator context**: the inline-vs-spawn axis is bounded-vs-bulk, not small-vs-large. Inline only BOUNDED work; anything pulling in bulk or unbounded data (large files, logs, wide searches) goes to a disposable subagent so those bytes never enter the coordinator's context. For long sessions, summarise completed work to the tracking file and rely on compaction rather than carrying full history.
 
@@ -94,13 +94,13 @@ Before spawning (skip for trivial tasks): `search(query="<2-4 keywords: domain t
 
 ### Single-Agent Loop (bug fix or change ≤1000 LOC)
 
-One high-capability agent (`opus`, `fable`, or Codex per [Routing](references/external-codex-dispatch.md#routing) when selected; follow any standing dev-routing preference — never a lightweight tier) runs the implementation cycle, with no phase handoffs within it. The coordinator then applies the independent-review threshold in `coding-best-practices` § Workflow Discipline. Put the loop in its brief:
+One high-capability agent (`opus`, `fable`, or Codex per [Routing](references/external-codex-dispatch.md#routing) when selected, including its escalation; follow any standing dev-routing preference — never a lightweight tier) runs the implementation cycle, with no phase handoffs within it. The coordinator then applies the independent-review threshold in `coding-best-practices` § Workflow Discipline. Put the loop in its brief:
 
 1. **Plan** — investigate, decide the approach, note it briefly before writing code.
 2. **TDD** — tests first; they must fail before implementation.
 3. **Implement** — until tests pass.
 4. **Self-review** the full diff: correctness, edge cases, duplication, comment discipline, formatting/linting (`coding-best-practices`). This author check precedes any required independent review.
-5. **Self-fix, then repeat 4–5** until a pass finds nothing new; cap at 5 passes, then stop and report the remainder.
+5. **Self-fix, then repeat 4–5** until a pass finds nothing new; cap at 5 passes (Codex Sol: 2, for Astra handover per Routing), then stop and report the remainder.
 
 Out-of-scope findings go in the final report, never fixed inline (`coding-best-practices` § Cross-Cutting Rules, PR scope). Ambiguous requirement, no reproduction, or a capped loop → surface to the coordinator rather than guess. The agent commits and stops. The coordinator completes required local review and fixes before pushing per `git-and-github` § Before Every Push. Final report: approach, tests added, self-review passes, fixes applied, what was left out of scope.
 
@@ -117,9 +117,9 @@ This skill owns whether/how to dispatch, capability selection, briefs, and track
 
 ## External Codex launcher
 
-Optional integration: first check whether external Codex dispatch is available through the host's tools or an installed launcher. If unavailable, skip these references and continue with available native workers; do not install Codex or block ordinary delegation.
+Optional integration: first check whether external Codex dispatch is available through the host's tools or an installed launcher. If unavailable, skip bridge-specific procedures and use an eligible worker.
 
-When Codex is available and external dispatch is relevant, load [external-codex-dispatch.md](references/external-codex-dispatch.md) for the `codex-companion.mjs` bridge. Load [codex-sandbox-and-recovery.md](references/codex-sandbox-and-recovery.md) only when that bridge needs sandbox, monitoring, collision, or broker guidance. Native Codex workers do not need these references. The integration does not override role skills or select the default host.
+When Codex is available and external dispatch is relevant, load [external-codex-dispatch.md](references/external-codex-dispatch.md) for the `codex-companion.mjs` bridge. Load [codex-sandbox-and-recovery.md](references/codex-sandbox-and-recovery.md) only when that bridge needs sandbox, monitoring, collision, or broker guidance. Native Codex workers use the same model routing and skip bridge-specific procedures. The integration does not override role skills or select the default host.
 
 ## External Antigravity launcher
 
