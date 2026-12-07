@@ -22,7 +22,7 @@ Select Codex per [Token Economy](../SKILL.md#token-economy) and the applicable r
 
 Apply this policy to native Codex workers and external jobs. Honor any explicit user model choice. Set the model and effort explicitly.
 
-- **Sol `high` by default for code**: few-file changes, bug fixes with a clear repro, tests, refactors, docs, dependency bumps, lint. **Sol `xhigh`** for size-L or moderate-risk work.
+- **Sol `high` by default for code**: few-file changes, bug fixes with a clear repro, tests, refactors, docs, dependency bumps, lint. **Sol `xhigh`** for large (many files or several hundred changed code lines) or moderate-risk work.
 - **Astra `high`** for cross-crate root cause, architecture and planning, concurrency, security, crypto, consensus, wallet or funds code, and large ambiguous specs.
 - **Every Codex review uses Astra `high` or higher**, whatever its size.
 - **Daybreak for defensive security review otherwise routed to Sol**, such as a focused defensive check in a routine, contained review. The Astra rule above takes precedence. In `$CODEX_HOME/models_cache.json` (default `~/.codex/models_cache.json`), use the listed latest Daybreak alias supporting `high` (for example `gpt-daybreak-blue-latest`), or resolve the newest listed Daybreak supporting `high` if no such alias is listed. If neither is available, mark the pass incomplete.
