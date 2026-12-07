@@ -17,7 +17,7 @@ Arguments: `[basic|full|validate] [scope|report.json]` — scope e.g. "feat/zk b
 
 Reuse complete independent reviews, or share in-flight ones, only for identical repository, base/head SHAs, scope, mode, requirements/prior decisions and local content. Incremental review needs explicit opt-in, a complete baseline and coverage of changed paths/interactions. It may supplement a required whole-PR review.
 
-All substantive review passes, including inline and validation passes, use eligible models from [delegate § Token Economy](../delegate/SKILL.md#token-economy). Codex reviewers require Astra at high effort or higher. Gemini reviewers require Neon. Auxiliary outputs do not satisfy a review pass.
+All substantive review passes, including inline and validation passes, use eligible models from [delegate § Token Economy](../delegate/SKILL.md#token-economy). Codex reviewers always use Astra at high effort or higher, whatever the size. Gemini reviewers require Neon. Auxiliary outputs do not satisfy a review pass.
 
 ### Two-provider gate
 

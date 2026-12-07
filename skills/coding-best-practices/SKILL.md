@@ -12,7 +12,7 @@ Rules for every agent that writes, reviews, or tests code. General language idio
 
 ## Workflow Discipline
 
-Before writing code or tests, verify you meet [delegate § Token Economy](../delegate/SKILL.md#token-economy). Codex requires catalog-resolved Astra at high effort or higher. If this session cannot meet that floor, hand off to an eligible worker or report the block.
+Before writing code or tests, verify you meet [delegate § Token Economy](../delegate/SKILL.md#token-economy). Codex follows [Routing](../delegate/references/external-codex-dispatch.md#routing). If this session's model is not eligible for the task, hand off to an eligible worker or report the block.
 
 1. **TDD — tests first**: define test scenarios (including edge cases and error paths) BEFORE implementation; write the tests, then implement to make them pass.
    - **Assert the contract, not the code**: tests assert intended behavior (name/docs/spec), never merely restate what the code currently does — a test that passes only by mirroring current behavior is tautological and locks in bugs.

@@ -20,12 +20,15 @@ Select Codex per [Token Economy](../SKILL.md#token-economy) and the applicable r
 
 ## Routing
 
-Apply this policy to native Codex workers and external jobs. Set the model and effort explicitly before dispatch.
+Apply this policy to native Codex workers and external jobs. Honor any explicit user model choice. Set the model and effort explicitly.
 
-- **Astra at high effort or higher** for every job that writes code or performs a review. This includes implementation, fixes, refactors, tests, mixed jobs, and all defensive security reviews. Use Astra for other hard tasks when needed.
-- **Sol is auxiliary only**: lookups, summaries, routine prose, and mechanical non-code work.
-- **Daybreak is for explicitly requested read-only defensive investigation outside review.** From `$CODEX_HOME/models_cache.json` (default `~/.codex/models_cache.json`), use the listed latest Daybreak alias supporting `high` (e.g. `gpt-daybreak-blue-latest`) or the newest listed Daybreak supporting `high`. If neither is available, report the gap. A safety refusal ends the brief across providers, models, and phrasings. Report why it is incomplete.
-- Resolve the selected Astra model at dispatch time with [`codex_model.py astra`](../../../scripts/codex_model.py). Check stderr even on exit 0. A missing or unsuitable catalog, pinned-fallback warning, or account access denial makes Astra unavailable for code or review. Report the reason, including Trusted Access restrictions when applicable, before using an eligible strong Claude model at high effort or stopping. Never substitute Sol or Daybreak. For Sol auxiliary work, resolve `codex_model.py sol`.
+- **Sol `high` by default for code**: few-file changes, bug fixes with a clear repro, tests, refactors, docs, dependency bumps, lint. **Sol `xhigh`** for size-L or moderate-risk work.
+- **Astra `high`** for cross-crate root cause, architecture and planning, concurrency, security, crypto, consensus, wallet or funds code, and large ambiguous specs.
+- **Every Codex review uses Astra `high` or higher**, whatever its size.
+- **Daybreak for defensive security review otherwise routed to Sol**, such as a focused defensive check in a routine, contained review. The Astra rule above takes precedence. In `$CODEX_HOME/models_cache.json` (default `~/.codex/models_cache.json`), use the listed latest Daybreak alias supporting `high` (for example `gpt-daybreak-blue-latest`), or resolve the newest listed Daybreak supporting `high` if no such alias is listed. If neither is available, mark the pass incomplete.
+- **Escalation**: Sol gets at most 2 fix rounds (self-fix, test, CI, or review); Astra takes over from round 3. Hand over to Astra at once when Sol reports a blocker or the diff shows one; models under-report blockers. Astra continues from Sol's diff and logs, not from scratch. After a failed Astra `high` then `xhigh` attempt, park the task for the user.
+- **Log every attempt** in the task's [tracking file](../SKILL.md#tracking): model, effort, first pass or escalation, trigger, outcome.
+- Resolve Sol or Astra at dispatch time with [the resolver](../../../scripts/codex_model.py) and the selected family. Check stderr even on exit 0. A missing or unsuitable catalog, pinned-fallback warning, or account access denial makes that model unavailable. Report the reason, including Trusted Access restrictions for Astra, then use an eligible strong Claude model at high effort or stop. Never substitute Sol or Daybreak for Astra.
 
 ## Direct Dispatch
 
@@ -39,9 +42,10 @@ Write the prompt to a file — never inline it as a shell argument (nested quote
 
 Every dispatch prompt must identify a leaf worker, prohibit peer dispatch, and supply the role's skill paths. Review workers must load `report-format` and `severity`; implementation workers load `coding-best-practices`. Do not suppress role dependencies.
 
-For this write job, run `python3 <plugin-root>/scripts/codex_model.py astra` first. Continue only with a catalog-resolved model per § Routing, then set `model` to the printed slug.
+Select the model per § Routing. This example resolves Sol for routine work. Replace `<plugin-root>` with the installed plugin's absolute path.
 
 ```bash
+model=$(python3 "<plugin-root>/scripts/codex_model.py" sol) &&
 node "$CODEX_ROOT/scripts/codex-companion.mjs" task \
   --cwd <worktree-abs-path> \
   --prompt-file <scratch-abs-path>/<descriptive-name>.txt \
