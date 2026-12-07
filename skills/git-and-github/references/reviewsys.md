@@ -47,8 +47,9 @@ Example observation command (substitute repo, URL and PR numbers):
 python3 <plugin-root>/scripts/pr_watch.py watch --repo <owner/repo> --gate-bot thepastaclaw --gate-marker '<!-- thepastaclaw-gate v1 -->' --gate-feed-url <snapshot-url> <pr>...
 ```
 
-Attach snapshots only to emitted GitHub-state events, once per batch; feed-only
-changes do not wake the watcher. `--feed-max-age` bounds snapshot/ingest age (local
+The waiter still polls for gate comment edits when GitHub Event Streams are
+active. Attach snapshots only to emitted GitHub-state events, once per batch.
+Feed-only changes do not wake the watcher. `--feed-max-age` bounds snapshot/ingest age (local
 default 900 s, not a service promise). Respect HTTP caching: 304 preserves observation
 time. Fetch HTTP(S) snapshots up to 16 MiB; avoid per-PR fetches, cache-busting and
 rapid retries. The model applies gates.
