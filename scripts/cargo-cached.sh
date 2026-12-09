@@ -659,17 +659,12 @@ process_tree() {
   done
 }
 
-# True while Cargo is still the watchdog's ($1's) parent and the wrapper Cargo's.
-# Parentage cannot be faked by a reused PID: once either exits, its children are
-# reparented.
-serving() {
-  local pid ppid own=0 run=0
-  while read -r pid ppid; do
-    [[ "$pid" == "$1" && "$ppid" == "$cargo_pid" ]] && own=1
-    [[ "$pid" == "$cargo_pid" && "$ppid" == "$wrapper_pid" ]] && run=1
-  done < <(ps -o pid= -o ppid= -p "$1" -p "$cargo_pid" 2>/dev/null)
-  (( own && run ))
-}
+# Prints the parent PID of $1.
+parent_of() { ps -o ppid= -p "$1" 2>/dev/null | tr -d ' '; }
+
+# True while Cargo still runs: it is the watchdog's ($1's) parent, which a reused
+# PID cannot fake (a process's children are reparented the moment it exits).
+serving() { [[ "$(parent_of "$1")" == "$cargo_pid" ]]; }
 
 # Prints the PIDs of this run's processes, never the watchdog ($1). With /proc,
 # membership is the run marker Cargo's descendants inherit: it survives
@@ -680,23 +675,23 @@ run_members() {
     if [[ -r /proc/self/environ ]]; then
       grep -lzxF -- "CLAUDIUS_CARGO_RUN=$timer_dir" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3
     fi
-    if [[ "$(ps -o ppid= -p "$1" 2>/dev/null)" =~ ^\ *"$cargo_pid"$ ]]; then
-      process_tree "$cargo_pid" "$1"
-    fi
+    if serving "$1"; then process_tree "$cargo_pid" "$1"; fi
   } | sort -u
 }
 
-# Exits with the run it serves. Past the limit: TERM each process of the run as
-# it appears, KILL survivors after the grace, repeating scans until one is empty
-# (a fork lands in the next scan), and report through $timer_dir/state.
+# Exits with Cargo; an orphaned Cargo (wrapper SIGKILLed) is still timed. Past
+# the limit: TERM each process of the run as it appears, KILL survivors after
+# the grace, repeating scans until one is empty (a fork lands in the next scan),
+# and report through $timer_dir/state, or remove it if the wrapper is gone.
 cargo_watchdog() {
-  local self=$BASHPID ticks=0 pid pids=() fresh=()
+  local self=$BASHPID ticks=0 pid orphan=0 pids=() fresh=()
   local -A termed=()
   while (( ticks++ < cargo_timeout )); do
     sleep 1
-    # The wrapper deletes $timer_dir itself unless it was SIGKILLed.
+    # Without a state file the wrapper needs nothing in $timer_dir.
     serving "$self" || { rm -rf -- "$timer_dir"; return 0; }
   done
+  [[ "$(parent_of "$cargo_pid")" == "$wrapper_pid" ]] || orphan=1
   printf 'stopping\n' > "$timer_dir/state"
   for (( ticks = 0; ticks < cargo_kill_grace * 5; ticks++ )); do
     mapfile -t pids < <(run_members "$self")
@@ -714,7 +709,7 @@ cargo_watchdog() {
     kill -KILL "${pids[@]}" 2>/dev/null
     sleep 0.1
   done
-  printf 'stopped\n' > "$timer_dir/state"
+  if (( orphan )); then rm -rf -- "$timer_dir"; else printf 'stopped\n' > "$timer_dir/state"; fi
 }
 
 # Sets rc=124 if the watchdog stopped Cargo, holding the slot until the whole
@@ -736,8 +731,8 @@ finish_timed_run() {
 }
 
 # Caller signals arrive after Cargo exits (bash defers traps for a foreground
-# child), so the slot is held until then. Only a SIGKILL to the whole group can
-# leave $timer_dir.
+# child), so the slot is held until then. Only a SIGKILL that also takes the
+# watchdog can leave $timer_dir.
 on_signal() {  # $1=exit status
   [[ -z "$timer_dir" ]] || rm -rf -- "$timer_dir"
   exit "$1"

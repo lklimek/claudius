@@ -98,7 +98,7 @@
 #   K93 NEXTEST_PROFILE / token    -> runner env keyed, secret-looking names not
 #   K94 introspection, no isolation-> plain cargo, its own diagnostic shown
 #   K95 timeout, child forked late -> killed too; slot held through the grace
-#   K96 wrapper SIGKILLed alone    -> watchdog exits, signals nothing
+#   K96 wrapper SIGKILLed alone    -> orphaned Cargo still stopped at the limit; nothing left
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -1970,26 +1970,30 @@ else
 fi
 kill -KILL "$(cat "$WORK/k95-late" 2>/dev/null)" "$(cat "$WORK/k95-stubborn" 2>/dev/null)" 2>/dev/null || true
 
-echo "=== K96: the watchdog leaves when its wrapper is gone and never signals other trees ==="
-( cd "$REPO" && exec env PATH="$STUBDIR:$PATH" CLAUDIUS_CACHE_DIR="$WORK/cache-k96" \
+echo "=== K96: an orphaned Cargo keeps its time limit; nothing of the run remains ==="
+K96TMP="$WORK/tmp-k96"; mkdir -p "$K96TMP"
+# Every process of this run inherits TMPDIR=$K96TMP; count those still alive.
+k96_alive() { grep -lzxF "TMPDIR=$K96TMP" /proc/[0-9]*/environ 2>/dev/null | wc -l; }
+( cd "$REPO" && exec env PATH="$STUBDIR:$PATH" TMPDIR="$K96TMP" CLAUDIUS_CACHE_DIR="$WORK/cache-k96" \
     CLAUDIUS_BUILD_LOCK_DIR="$WORK/locks-k96" CLAUDIUS_FORCE=1 CLAUDIUS_CARGO_TIMEOUT_SECONDS=3 \
-    STUB_SLEEP=30 STUB_CARGO_PID="$WORK/k96-cargo" STUB_WRAPPER_PID_FILE="$WORK/k96-wrapper" \
-    "$BASHBIN" "$WRAPPER" test --k96 ) >/dev/null 2>&1 &
+    STUB_SLEEP=60 STUB_CARGO_PID="$WORK/k96-cargo" STUB_CHILD_PID="$WORK/k96-child" \
+    STUB_WRAPPER_PID_FILE="$WORK/k96-wrapper" "$BASHBIN" "$WRAPPER" test --k96 ) >/dev/null 2>&1 &
 k96=$!
-k96_cargo=""; k96_watchdogs=unknown
-if wait_for_line "$WORK/k96-cargo" '^[0-9][0-9]*$' && wait_for_line "$WORK/k96-wrapper" '^[0-9][0-9]*$'; then
-  k96_cargo=$(cat "$WORK/k96-cargo")
+k96_left=unknown; k96_secs=unknown
+if wait_for_line "$WORK/k96-child" '^[0-9][0-9]*$' && wait_for_line "$WORK/k96-wrapper" '^[0-9][0-9]*$'; then
   kill -KILL "$(cat "$WORK/k96-wrapper")"
-  sleep 5   # past the 3 s limit
-  k96_watchdogs=$(pgrep -P "$k96_cargo" -f cargo-cached.sh | wc -l)
+  for (( k96_secs = 0; k96_secs < 30; k96_secs++ )); do
+    k96_left=$(k96_alive); [ "$k96_left" = 0 ] && break
+    sleep 1
+  done
 fi
 wait "$k96" 2>/dev/null
-if [ -n "$k96_cargo" ] && kill -0 "$k96_cargo" 2>/dev/null && [ "$k96_watchdogs" = 0 ]; then
-  ok "K96 watchdog exited with its wrapper; the orphaned Cargo was left alone"
+if [ "$k96_left" = 0 ] && (( k96_secs < 20 )) && pid_dead "$WORK/k96-cargo" && pid_dead "$WORK/k96-child" \
+   && [ -z "$(ls -A "$K96TMP")" ]; then
+  ok "K96 orphaned Cargo and its child stopped at the limit (${k96_secs}s); no process or timer dir left"
 else
-  bad "K96 (cargo=$k96_cargo alive=$(kill -0 "$k96_cargo" 2>/dev/null && echo y) watchdogs=$k96_watchdogs)"
+  bad "K96 (left=$k96_left after ${k96_secs}s cargo_dead=$(pid_dead "$WORK/k96-cargo" && echo y) child_dead=$(pid_dead "$WORK/k96-child" && echo y) tmp='$(ls -A "$K96TMP")')"
 fi
-[ -n "$k96_cargo" ] && kill -KILL "$k96_cargo" 2>/dev/null
 
 echo ""
 echo "=== Results: $pass passed, $fail failed ==="
