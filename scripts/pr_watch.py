@@ -94,7 +94,7 @@ SNAPSHOT_QUERY_STACK = SNAPSHOT_QUERY.replace("url body ", "url body " + STACK_F
 SNAPSHOT_LIST_MAX = 6
 CONTROL_RE = re.compile(
     r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"
-    r"|[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]"
+    r"|[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060\u2066-\u2069\ufeff]"
 )
 
 # (returncode, stdout, stderr)
@@ -126,7 +126,7 @@ fetch_url = SnapshotClient()
 
 
 def clean(text: str) -> str:
-    """Untrusted GitHub text on one line: no ANSI, control or bidi characters."""
+    """Untrusted GitHub text on one line: no ANSI, control, bidi, separator or zero-width."""
     text = CONTROL_RE.sub("", text.replace("\t", " ").replace("\n", " "))
     return text.replace("\r", "")
 
@@ -179,8 +179,10 @@ def regex(s: str) -> str:
 # --- pure parsers -------------------------------------------------------------
 
 
-def parse_hygiene(body: str) -> tuple[Optional[str], Optional[str]]:
-    """Return (summary, head sha it describes); (None, None) without a block."""
+def parse_hygiene(
+    body: str, limit: Optional[int] = 420
+) -> tuple[Optional[str], Optional[str]]:
+    """Return (summary cut to ``limit``, head sha it describes); (None, None) without a block."""
     m = HYGIENE_RE.search(body.replace("\r", ""))
     if not m:
         return None, None
@@ -195,7 +197,7 @@ def parse_hygiene(body: str) -> tuple[Optional[str], Optional[str]]:
     text = ";".join(lines) + ";"
     text = re.sub(r" — `/skip-bots`[^;]*", "", text)
     text = re.sub(r"files with no dedicated owner \([^)]*\)", "owner-less files", text)
-    return text[:420], sha
+    return text[:limit], sha
 
 
 def summarize_pr(pr: dict) -> tuple[str, str]:
@@ -266,7 +268,7 @@ def snapshot_checks(checks: list) -> str:
 
 
 def snapshot_hygiene(body: str, head: str) -> Optional[str]:
-    text, sha = parse_hygiene(body)
+    text, sha = parse_hygiene(body, limit=None)
     if text is None:
         return None
     if sha and not head.startswith(sha):
@@ -274,7 +276,13 @@ def snapshot_hygiene(body: str, head: str) -> Optional[str]:
     items = [i.strip() for i in text.split(";") if re.match(r"^ *- \[", i)]
     open_items = [i[6:][:40] for i in items if i.startswith("- [ ]")]
     done = len(items) - len(open_items)
-    tail = f"; open: {clean(', '.join(open_items))}" if open_items else ""
+    more = len(open_items) - SNAPSHOT_LIST_MAX
+    tail = (
+        f"; open: {clean(', '.join(open_items[:SNAPSHOT_LIST_MAX]))}"
+        if open_items
+        else ""
+    )
+    tail += f" +{more} more" if more > 0 else ""
     return f"hygiene: {done}/{len(items)} done{tail}"
 
 

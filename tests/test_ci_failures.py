@@ -255,3 +255,32 @@ def test_pr_and_run_are_exclusive():
         cf.parse_args(["--repo", REPO, "--run", "5", "12"])
     with pytest.raises(SystemExit):
         cf.parse_args(["--repo", REPO])
+
+
+def test_known_failure_outranks_pending(capsys):
+    gh = FakeGh(
+        head=(0, HEAD, ""),
+        checks=checks(check("test", "fail", 1, 11), check("hygiene", "pending", 1, 12)),
+        **{"log:11": (0, FAILED_LOG, "")},
+    )
+    assert cf.run(pr_args(), gh) == cf.EXIT_FAILED
+    assert "pending: hygiene" in capsys.readouterr().out
+
+
+def test_cancelled_outranks_pending(capsys):
+    gh = FakeGh(
+        head=(0, HEAD, ""),
+        checks=checks(
+            check("e2e", "cancel", 1, 11), check("hygiene", "pending", 1, 12)
+        ),
+    )
+    assert cf.run(pr_args(), gh) == cf.EXIT_FAILED
+
+
+def test_unavailable_log_still_outranks_failure_and_pending(capsys):
+    gh = FakeGh(
+        head=(0, HEAD, ""),
+        checks=checks(check("test", "fail", 1, 11), check("hygiene", "pending", 1, 12)),
+        **{"log:11": (1, "", "job 11 is still in progress")},
+    )
+    assert cf.run(pr_args(), gh) == cf.EXIT_INCOMPLETE

@@ -326,3 +326,35 @@ def test_snapshot_main_one_failing_pr_still_prints_others(capsys, monkeypatch):
     out = capsys.readouterr().out
     assert rc == pw.EXIT_FAIL
     assert "PR1167 OPEN " in out and "PR1168 unknown: pull request: HTTP 404" in out
+
+
+def test_snapshot_hygiene_counts_items_past_the_watch_display_cap():
+    done = "".join(f"- [x] Approval from owner-{i} of package-{i}\n" for i in range(12))
+    late = "- [ ] Approval from late-owner\n- [ ] Approval from last-owner\n"
+    body = (
+        f"<!-- pr-hygiene:start -->\n# PR Hygiene · `{HEAD[:7]}`\n{done}{late}"
+        "<!-- pr-hygiene:end -->"
+    )
+    assert len(pw.parse_hygiene(body)[0]) == 420  # watch's display cap applies
+    lines, _ = watcher(gh=fake(snap_pr(body=body))).snapshot(1167, no_git)
+    assert lines[4] == (
+        "hygiene: 12/14 done; open: Approval from late-owner, Approval from last-owner"
+    )
+
+
+def test_snapshot_hygiene_caps_listed_open_items():
+    items = "".join(f"- [ ] owner-{i}\n" for i in range(9))
+    body = (
+        f"<!-- pr-hygiene:start -->\n# PR Hygiene · `{HEAD[:7]}`\n{items}"
+        "<!-- pr-hygiene:end -->"
+    )
+    lines, _ = watcher(gh=fake(snap_pr(body=body))).snapshot(1167, no_git)
+    assert lines[4] == (
+        "hygiene: 0/9 done; open: owner-0, owner-1, owner-2, owner-3, owner-4,"
+        " owner-5 +3 more"
+    )
+
+
+@pytest.mark.parametrize("ch", [" ", " ", "​", "‌", "‍", "⁠", "﻿"])
+def test_clean_strips_line_separators_and_zero_width(ch):
+    assert pw.clean(f"title{ch}ci: passed=9") == "titleci: passed=9"

@@ -10,7 +10,8 @@ then pending and cancelled names. Logs come from ``gh run view --log-failed`` an
 are stripped of timestamps and control characters. Checks outside GitHub Actions
 have no log here. Exit codes: 0 all finished and passed, 1 failed or cancelled
 (every shown log complete), 3 still pending, 2 incomplete (fetch error, no checks,
-a log unavailable, head moved). Precedence: 2, 3, 1.
+a log unavailable, head moved). Precedence: 2, 1, 3 — a known failure is
+actionable while other checks still run.
 """
 
 from __future__ import annotations
@@ -177,9 +178,9 @@ def run(a: argparse.Namespace, gh: Runner = run_gh) -> int:
             f"incomplete: {unavailable} log{'s' if unavailable > 1 else ''} unavailable"
         )
         return EXIT_INCOMPLETE
-    if by["pending"]:
-        return EXIT_PENDING
-    return EXIT_FAILED if by["fail"] or by["cancel"] else EXIT_GREEN
+    if by["fail"] or by["cancel"]:
+        return EXIT_FAILED
+    return EXIT_PENDING if by["pending"] else EXIT_GREEN
 
 
 def positive(s: str) -> int:
