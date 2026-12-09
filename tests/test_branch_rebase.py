@@ -1,0 +1,285 @@
+"""Tests for scripts/branch_rebase.py — backup, rebase, range-diff, lease, test.
+
+Real temp repos with a local file remote; ``gh`` is injected. Invariants: the
+script never pushes, refuses unsafe starting states before touching history,
+and leaves a conflict recoverable.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+import branch_rebase as br  # noqa: E402
+
+GIT_ISOLATION = {
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_SYSTEM": os.devnull,
+    "GIT_AUTHOR_NAME": "T",
+    "GIT_AUTHOR_EMAIL": "t@example.invalid",
+    "GIT_COMMITTER_NAME": "T",
+    "GIT_COMMITTER_EMAIL": "t@example.invalid",
+}
+LINES = "".join(f"line{i}\n" for i in range(1, 11))
+
+
+def git(cwd: Path, *args: str, check: bool = True) -> str:
+    return subprocess.run(
+        ["git", "-c", "init.defaultBranch=main", *args],
+        cwd=cwd,
+        check=check,
+        capture_output=True,
+        text=True,
+        env={**os.environ, **GIT_ISOLATION},
+    ).stdout.strip()
+
+
+def commit(cwd: Path, name: str, text: str, msg: str) -> str:
+    (cwd / name).write_text(text, encoding="utf-8")
+    git(cwd, "add", name)
+    git(cwd, "commit", "-qm", msg)
+    return git(cwd, "rev-parse", "HEAD")
+
+
+class FakeGh:
+    """Not in a local stack, no PR — unless told otherwise."""
+
+    def __init__(
+        self,
+        stack=(2, "", "not part of a stack"),
+        pr=(1, "", "no pull requests found"),
+        graphql=(0, '{"stack":null}', ""),
+    ):
+        self.answers = {"stack": stack, "pr": pr, "api": graphql}
+        self.calls: list[list[str]] = []
+
+    def __call__(self, args: list[str], cwd: str):
+        self.calls.append(args)
+        return self.answers[args[0]]
+
+
+@pytest.fixture(autouse=True)
+def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    for key, value in GIT_ISOLATION.items():
+        monkeypatch.setenv(key, value)
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> dict:
+    """origin/main + clone on pushed `feature` (two commits); base then moves."""
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    git(origin, "init", "-q")
+    commit(origin, "a.txt", LINES, "one")
+    git(tmp_path, "clone", "-q", str(origin), "work")
+    work = tmp_path / "work"
+    git(work, "switch", "-qc", "feature")
+    commit(work, "a.txt", LINES.replace("line2\n", "LINE2\n"), "feat a")
+    commit(work, "f.txt", "f\n", "feat f")
+    git(work, "push", "-qu", "origin", "feature")
+    return {"tmp": tmp_path, "origin": origin, "work": work}
+
+
+def move_base(repo: dict, name: str = "b.txt", text: str = "b\n") -> None:
+    commit(repo["origin"], name, text, "base moved")
+    git(repo["work"], "fetch", "-q", "origin")
+
+
+def run(capsys, repo: dict, *argv: str, gh=None) -> tuple[int, str]:
+    code = br.main(["-C", str(repo["work"]), *argv], gh or FakeGh())
+    captured = capsys.readouterr()
+    return code, captured.out + captured.err
+
+
+def head(repo: dict) -> str:
+    return git(repo["work"], "rev-parse", "HEAD")
+
+
+def test_clean_rebase_reports_identical_and_lease(repo: dict, capsys) -> None:
+    move_base(repo)
+    old, remote = head(repo), git(repo["origin"], "rev-parse", "feature")
+    code, out = run(capsys, repo, "origin/main")
+    assert code == 0
+    new = head(repo)
+    assert (
+        new != old
+        and git(repo["work"], "merge-base", "--is-ancestor", "origin/main", "HEAD")
+        == ""
+    )
+    assert f"old {old[:12]}" in out and f"new {new[:12]}" in out
+    assert "range-diff: 2 identical, 0 changed, 0 dropped, 0 added" in out
+    assert "patch: unchanged" in out
+    assert f"lease: {remote}" in out
+    backup = next(
+        line.split()[1] for line in out.splitlines() if line.startswith("backup:")
+    )
+    assert git(repo["work"], "rev-parse", backup) == old
+    assert git(repo["origin"], "rev-parse", "feature") == remote  # never pushes
+
+
+def test_context_change_is_reported_as_changed(repo: dict, capsys) -> None:
+    move_base(repo, "a.txt", LINES.replace("line4\n", "LINE4\n"))
+    code, out = run(capsys, repo, "origin/main")
+    assert code == 0
+    assert "1 identical, 1 changed" in out
+    assert "patch: CHANGED a.txt" in out
+
+
+def test_commit_already_in_base_is_dropped(repo: dict, capsys) -> None:
+    move_base(repo, "f.txt", "f\n")
+    code, out = run(capsys, repo, "origin/main")
+    assert code == 0
+    assert "1 dropped" in out
+    assert "patch: CHANGED f.txt" in out
+
+
+def test_onto_form_rebases_only_own_commits(repo: dict, capsys) -> None:
+    work = repo["work"]
+    parent = git(work, "rev-parse", "HEAD~1")  # "feat a" plays the parent layer
+    move_base(repo)
+    code, out = run(capsys, repo, "origin/main", "--old-base", parent)
+    assert code == 0
+    assert "range-diff: 1 identical" in out
+    assert git(work, "log", "--format=%s", "origin/main..HEAD") == "feat f"
+
+
+def test_conflict_leaves_recoverable_state(repo: dict, capsys) -> None:
+    old = head(repo)
+    move_base(repo, "a.txt", LINES.replace("line2\n", "base2\n"))
+    code, out = run(capsys, repo, "origin/main")
+    assert code == br.EXIT_CONFLICT
+    assert "a.txt" in out
+    assert "rebase --continue" in out and "rebase --abort" in out
+    assert (
+        Path(git(repo["work"], "rev-parse", "--absolute-git-dir")) / "rebase-merge"
+    ).exists()
+    git(repo["work"], "rebase", "--abort")
+    assert head(repo) == old
+
+
+@pytest.mark.parametrize("branch", ["main", "master", "dev", "v1.2-dev"])
+def test_refuses_base_branches(repo: dict, capsys, branch: str) -> None:
+    git(repo["work"], "switch", "-qC", branch)
+    old = head(repo)
+    code, out = run(capsys, repo, "origin/main")
+    assert code == br.EXIT_REFUSED
+    assert "base branch" in out
+    assert head(repo) == old
+
+
+def test_refuses_dirty_tree(repo: dict, capsys) -> None:
+    move_base(repo)
+    (repo["work"] / "f.txt").write_text("dirty\n", encoding="utf-8")
+    old = head(repo)
+    code, out = run(capsys, repo, "origin/main")
+    assert code == br.EXIT_REFUSED and "dirty" in out
+    assert head(repo) == old
+
+
+def test_refuses_operation_in_progress(repo: dict, capsys) -> None:
+    move_base(repo, "a.txt", LINES.replace("line2\n", "base2\n"))
+    git(repo["work"], "rebase", "origin/main", check=False)
+    code, out = run(capsys, repo, "origin/main")
+    assert code == br.EXIT_REFUSED and "in progress" in out
+
+
+def test_refuses_native_stack_local(repo: dict, capsys) -> None:
+    move_base(repo)
+    code, out = run(capsys, repo, "origin/main", gh=FakeGh(stack=(0, "{}", "")))
+    assert code == br.EXIT_REFUSED and "stacked-prs.md" in out
+
+
+def test_refuses_native_stack_on_github(repo: dict, capsys) -> None:
+    move_base(repo)
+    gh = FakeGh(
+        pr=(0, '{"number":7,"url":"https://github.com/o/r/pull/7"}', ""),
+        graphql=(0, '{"stack":{"number":3}}', ""),
+    )
+    code, out = run(capsys, repo, "origin/main", gh=gh)
+    assert code == br.EXIT_REFUSED and "native stack" in out
+    assert "o=o" in gh.calls[-1] and "n=7" in gh.calls[-1]
+
+
+def test_unknown_stack_membership_refuses_unless_asserted(repo: dict, capsys) -> None:
+    move_base(repo)
+    gh = FakeGh(stack=(1, "", 'unknown command "stack"'))
+    code, out = run(capsys, repo, "origin/main", gh=gh)
+    assert code == br.EXIT_REFUSED and "unknown" in out
+    code, out = run(capsys, repo, "origin/main", "--assume-not-stacked", gh=gh)
+    assert code == 0
+
+
+def test_refuses_when_remote_has_unintegrated_commits(repo: dict, capsys) -> None:
+    git(repo["tmp"], "clone", "-q", "-b", "feature", str(repo["origin"]), "other")
+    commit(repo["tmp"] / "other", "o.txt", "o\n", "someone else")
+    git(repo["tmp"] / "other", "push", "-q", "origin", "feature")
+    move_base(repo)
+    old = head(repo)
+    code, out = run(capsys, repo, "origin/main")
+    assert code == br.EXIT_REFUSED and "not in local history" in out
+    assert head(repo) == old
+
+
+def test_refuses_when_remote_unreachable(repo: dict, capsys) -> None:
+    move_base(repo)
+    git(repo["work"], "remote", "set-url", "origin", str(repo["tmp"] / "gone"))
+    old = head(repo)
+    code, out = run(capsys, repo, "origin/main")
+    assert code == br.EXIT_REFUSED and "unknown" in out
+    assert head(repo) == old
+
+
+def test_branch_not_on_remote_has_no_lease(repo: dict, capsys) -> None:
+    git(repo["work"], "switch", "-qc", "local-only")
+    move_base(repo)
+    code, out = run(capsys, repo, "origin/main")
+    assert code == 0
+    assert "lease: none" in out
+
+
+def test_test_command_pass_and_fail(repo: dict, capsys) -> None:
+    move_base(repo)
+    code, out = run(capsys, repo, "origin/main", "--test", "test -f b.txt")
+    assert code == 0 and "test: PASS" in out
+    git(repo["work"], "reset", "-q", "--hard", "origin/feature")
+    code, out = run(capsys, repo, "origin/main", "--test", "echo boom; exit 3")
+    assert code == br.EXIT_TEST_FAILED
+    assert "test: FAIL exit 3" in out and "boom" in out
+
+
+def test_fetch_flag_fetches_onto_remote(repo: dict, capsys) -> None:
+    commit(repo["origin"], "b.txt", "b\n", "base moved")
+    code, out = run(capsys, repo, "origin/main", "--fetch")
+    assert code == 0
+    assert (repo["work"] / "b.txt").exists()
+
+
+def test_fast_forward_with_no_own_commits(repo: dict, capsys) -> None:
+    git(repo["work"], "switch", "-qc", "empty", "origin/main")
+    move_base(repo)
+    code, out = run(capsys, repo, "origin/main")
+    assert code == 0
+    assert "range-diff: 0 identical, 0 changed, 0 dropped, 0 added" in out
+    assert "patch: unchanged" in out
+    assert head(repo) == git(repo["work"], "rev-parse", "origin/main")
+
+
+def test_verification_failure_after_rebase_is_not_success(
+    repo: dict, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    move_base(repo)
+
+    def broken(*_args):
+        raise br.GitError("boom")
+
+    monkeypatch.setattr(br, "range_diff", broken)
+    code, out = run(capsys, repo, "origin/main")
+    assert code == br.EXIT_UNVERIFIED
+    assert "boom" in out and "backup:" in out

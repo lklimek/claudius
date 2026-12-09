@@ -26,6 +26,7 @@ ANCHORED_SKILLS = (
     "pr-fleet",
     "triage-findings",
     "report-format",
+    "merge-base",
 )
 ALL_SKILL_FILES = sorted((REPO_ROOT / "skills").glob("*/SKILL.md"))
 ROOT = "${CLAUDE_PLUGIN_ROOT}/scripts/"
