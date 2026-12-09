@@ -85,6 +85,10 @@
 #   K80 low disk, default knob     -> exit 75 before cargo, names the target root
 #   K81 CLAUDIUS_MIN_FREE_GB=0     -> low-disk check off, cargo runs
 #   K82 low disk, cached pass      -> replay and pass-through still work
+#   K83 run over the timeout       -> exit 124, process tree killed, slot freed, no record
+#   K84 slot wait > timeout        -> queueing does not consume the budget
+#   K85 timeout 0 / malformed      -> 0 runs untimed; malformed keeps the default
+#   K86 non-git run over timeout   -> exit 124 as well
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -103,6 +107,7 @@ export CLAUDIUS_BUILD_LOCK_DIR="$WORK/build-locks"
 unset CLAUDIUS_TARGET_PREFIX
 unset CLAUDIUS_MAX_PARALLEL_BUILDS   # K48 asserts the built-in default cap
 unset CLAUDIUS_BUILD_SLOT_WAIT_SECONDS
+unset CLAUDIUS_CARGO_TIMEOUT_SECONDS   # built-in default (1 h) for every other case
 export CLAUDIUS_MIN_FREE_GB=0   # the real disk must not decide; K80-K82 stub df
 COUNTER="$WORK/counter"; echo 0 > "$COUNTER"; export COUNTER
 # Fixed "canonical" target dir the stub reports for `cargo metadata` — the wrapper
@@ -153,7 +158,14 @@ n=$(cat "$COUNTER" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$COUNTER"
 echo "STUB CARGO INVOCATION $n: $*"
 echo "STUB_TGT=${CARGO_TARGET_DIR:-}"           # what the wrapper auto-derived/kept
 echo "STUB_SCC_BASEDIRS=${SCCACHE_BASEDIRS:-}"  # what the wrapper set for sccache
-if [ -n "${STUB_WRAPPER_PID_FILE:-}" ]; then printf '%s\n' "$PPID" > "$STUB_WRAPPER_PID_FILE"; fi
+if [ -n "${STUB_WRAPPER_PID_FILE:-}" ]; then
+  wrapper_pid=$PPID
+  # Under the run timer the chain is cargo <- timeout <- relay subshell <- wrapper.
+  if [ "$(cat "/proc/$wrapper_pid/comm" 2>/dev/null)" = timeout ]; then
+    for _ in 1 2; do wrapper_pid=$(cut -d' ' -f4 "/proc/$wrapper_pid/stat"); done
+  fi
+  printf '%s\n' "$wrapper_pid" > "$STUB_WRAPPER_PID_FILE"
+fi
 mark START
 if [ -n "${STUB_GATE:-}" ]; then
   for ((i = 0; i < 400; i++)); do
@@ -161,6 +173,12 @@ if [ -n "${STUB_GATE:-}" ]; then
     sleep 0.05
   done
 fi
+# Same-group children for the timeout cases; the stubborn one ignores TERM.
+if [ -n "${STUB_CHILD_PID:-}" ]; then sleep 300 & echo "$!" > "$STUB_CHILD_PID"; fi
+if [ -n "${STUB_STUBBORN_PID:-}" ]; then
+  bash -c 'trap "" TERM; echo "$$" > "$1"; exec sleep 300' _ "$STUB_STUBBORN_PID" &
+fi
+if [ -n "${STUB_PARENT_COMM:-}" ]; then cat "/proc/$PPID/comm" > "$STUB_PARENT_COMM" 2>/dev/null; fi
 case "${STUB_ORPHAN:-}" in
   sccache) sccache spawn ;;
   nextest)
@@ -844,7 +862,7 @@ EOF
 chmod +x "$K40TIMEOUTDIR/timeout"
 METADATA_COUNTER="$WORK/metadata-counter-k40"; echo 0 > "$METADATA_COUNTER"
 BEFORE=$(counter)
-OUT=$( cd "$REPO" && CLAUDIUS_CACHE_DIR="$K40CACHE" CLAUDIUS_FORCE=1 \
+OUT=$( cd "$REPO" && CLAUDIUS_CACHE_DIR="$K40CACHE" CLAUDIUS_FORCE=1 CLAUDIUS_CARGO_TIMEOUT_SECONDS=0 \
        METADATA_COUNTER="$METADATA_COUNTER" \
        env PATH="$K40TIMEOUTDIR:$STUBDIR:$PATH" "$BASHBIN" "$WRAPPER" build 2>&1 ); RC=$?
 AFTER=$(counter)
@@ -1686,6 +1704,77 @@ if [ "$rc_replay" = 0 ] && grep -q "CACHED verification" <<<"$out_replay" && [ "
   ok "K82 replay and metadata answered below the floor"
 else
   bad "K82 (replay rc=$rc_replay meta rc=$rc_meta counter=$(counter) before=$BEFORE out='${out_replay//$'\n'/ }')"
+fi
+
+# --- Whole-run timeout --------------------------------------------------------
+pid_dead() { local pid; pid=$(cat "$1" 2>/dev/null) || return 1; [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; }
+TOLOCKS="$WORK/locks-timeout"; TOCACHE="$WORK/cache-timeout"
+
+echo "=== K83: an over-limit run is stopped with its process tree; exit 124, no record ==="
+start=$(date +%s)
+OUT=$(cd "$REPO" && env PATH="$STUBDIR:$PATH" CLAUDIUS_CACHE_DIR="$TOCACHE" CLAUDIUS_BUILD_LOCK_DIR="$TOLOCKS" \
+      CLAUDIUS_FORCE=0 CLAUDIUS_CARGO_TIMEOUT_SECONDS=2 STUB_SLEEP=60 \
+      STUB_CHILD_PID="$WORK/k83-child" STUB_STUBBORN_PID="$WORK/k83-stubborn" \
+      timeout -k 1 40 "$BASHBIN" "$WRAPPER" test --k83 2>&1); RC=$?
+elapsed=$(( $(date +%s) - start ))
+sleep 0.5
+OUT2=$(cd "$REPO" && env PATH="$STUBDIR:$PATH" CLAUDIUS_CACHE_DIR="$TOCACHE" CLAUDIUS_BUILD_LOCK_DIR="$TOLOCKS" \
+       CLAUDIUS_FORCE=1 CLAUDIUS_MAX_PARALLEL_BUILDS=1 CLAUDIUS_BUILD_SLOT_WAIT_SECONDS=0 \
+       timeout -k 1 10 "$BASHBIN" "$WRAPPER" build --k83-next 2>&1); RC2=$?
+if [ "$RC" = 124 ] && [ "$elapsed" -lt 30 ] && grep -q "CLAUDIUS_CARGO_TIMEOUT_SECONDS=2" <<<"$OUT" \
+   && ! grep -qs -- "cargo test --k83" "$TOCACHE/ledger/records.jsonl" \
+   && pid_dead "$WORK/k83-child" && pid_dead "$WORK/k83-stubborn" \
+   && [ "$RC2" = 0 ]; then
+  ok "K83 stopped after ${elapsed}s: exit 124, children killed, slot free, nothing recorded"
+else
+  bad "K83 (rc=$RC elapsed=$elapsed next_rc=$RC2 child_dead=$(pid_dead "$WORK/k83-child" && echo y) stubborn_dead=$(pid_dead "$WORK/k83-stubborn" && echo y) out='${OUT//$'\n'/ }')"
+fi
+kill -9 "$(cat "$WORK/k83-child" 2>/dev/null)" "$(cat "$WORK/k83-stubborn" 2>/dev/null)" 2>/dev/null || true
+
+echo "=== K84: waiting for a build slot does not consume the timeout ==="
+( cd "$REPO" && exec env PATH="$STUBDIR:$PATH" CLAUDIUS_CACHE_DIR="$TOCACHE" CLAUDIUS_BUILD_LOCK_DIR="$TOLOCKS" \
+    CLAUDIUS_FORCE=1 CLAUDIUS_MAX_PARALLEL_BUILDS=1 CLAUDIUS_CARGO_TIMEOUT_SECONDS=0 STUB_SLEEP=4 \
+    timeout -k 1 20 "$BASHBIN" "$WRAPPER" build --k84-holder ) >/dev/null 2>&1 &
+holder=$!
+sleep 1
+start=$(date +%s)
+OUT=$(cd "$REPO" && env PATH="$STUBDIR:$PATH" CLAUDIUS_CACHE_DIR="$TOCACHE" CLAUDIUS_BUILD_LOCK_DIR="$TOLOCKS" \
+      CLAUDIUS_FORCE=1 CLAUDIUS_MAX_PARALLEL_BUILDS=1 CLAUDIUS_CARGO_TIMEOUT_SECONDS=2 \
+      timeout -k 1 20 "$BASHBIN" "$WRAPPER" build --k84-waiter 2>&1); RC=$?
+elapsed=$(( $(date +%s) - start ))
+wait "$holder"
+if [ "$RC" = 0 ] && [ "$elapsed" -ge 2 ] && grep -q "build slots busy" <<<"$OUT" \
+   && grep -q "STUB CARGO INVOCATION" <<<"$OUT"; then
+  ok "K84 waited ${elapsed}s for the slot, then ran within its 2s budget"
+else
+  bad "K84 (rc=$RC elapsed=$elapsed out='${OUT//$'\n'/ }')"
+fi
+
+echo "=== K85: 0 disables the timeout; a malformed value keeps the default ==="
+k85_parent() {  # $1=CLAUDIUS_CARGO_TIMEOUT_SECONDS; prints the parent process name cargo saw
+  rm -f "$WORK/k85-comm"
+  (cd "$REPO" && env PATH="$STUBDIR:$PATH" CLAUDIUS_CACHE_DIR="$TOCACHE" CLAUDIUS_BUILD_LOCK_DIR="$TOLOCKS" \
+     CLAUDIUS_FORCE=1 CLAUDIUS_CARGO_TIMEOUT_SECONDS="$1" STUB_PARENT_COMM="$WORK/k85-comm" \
+     "$BASHBIN" "$WRAPPER" build --k85 >/dev/null 2>&1)
+  cat "$WORK/k85-comm" 2>/dev/null
+}
+off=$(k85_parent 0); bad_value=$(k85_parent 5s)
+if [ -d /proc/self ] && [ "$off" != timeout ] && [ -n "$off" ] && [ "$bad_value" = timeout ]; then
+  ok "K85 0 runs cargo without a timer; '5s' falls back to the default timer"
+elif [ ! -d /proc/self ]; then
+  ok "K85 skipped (no /proc)"
+else
+  bad "K85 (off parent=$off malformed parent=$bad_value)"
+fi
+
+echo "=== K86: the timeout also bounds unrecorded runs outside git ==="
+OUT=$(cd "$EXPORT" && env PATH="$STUBDIR:$PATH" CLAUDIUS_CACHE_DIR="$TOCACHE" CLAUDIUS_BUILD_LOCK_DIR="$TOLOCKS" \
+      STUB_LOCATE="$EXPORT/Cargo.toml" CLAUDIUS_CARGO_TIMEOUT_SECONDS=1 STUB_SLEEP=60 \
+      timeout -k 1 30 "$BASHBIN" "$WRAPPER" test --k86 2>&1); RC=$?
+if [ "$RC" = 124 ] && grep -q "CLAUDIUS_CARGO_TIMEOUT_SECONDS=1" <<<"$OUT"; then
+  ok "K86 non-git run stopped with exit 124 and the knob named"
+else
+  bad "K86 (rc=$RC out='${OUT//$'\n'/ }')"
 fi
 
 echo ""

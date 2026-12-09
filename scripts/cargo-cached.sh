@@ -28,6 +28,9 @@
 # bounds admission and slot wait. A timeout exits 75 without running Cargo.
 # CLAUDIUS_MIN_FREE_GB (default 10, 0 = off): a real build exits 75 without
 # running Cargo when the target dir's filesystem has less free space.
+# CLAUDIUS_CARGO_TIMEOUT_SECONDS (default 3600, 0 = off) bounds Cargo's own run
+# time (slot waits excluded); on expiry its process tree gets TERM, then KILL,
+# and the wrapper exits 124 without recording.
 set -uo pipefail
 
 # A spawned agent's Bash tool can start with a PATH that omits ~/.cargo/bin
@@ -591,19 +594,56 @@ check_free_space
 
 if command -v flock >/dev/null 2>&1; then acquire_build_slot; fi
 
+# --- Whole-run timeout --------------------------------------------------------
+# A hung test holds a build slot forever, so bound Cargo itself (see run_cargo).
+cargo_timeout_seconds() {
+  local t="${CLAUDIUS_CARGO_TIMEOUT_SECONDS:-3600}"
+  [[ "$t" =~ ^[0-9]{1,9}$ ]] || t=3600
+  printf '%s' "$(( 10#$t ))"
+}
+cargo_timeout=$(cargo_timeout_seconds)
+command -v timeout >/dev/null 2>&1 || cargo_timeout=0
+cargo_kill_grace=10
+
+# Sets rc=124 when the timer stopped Cargo: timeout exits 124 after TERM, or 137
+# when its KILL fallback fired. $1=Cargo's exit status, $2=start epoch.
+finish_timed_run() {
+  if (( cargo_timeout > 0 )) && [[ "$1" == 124 || "$1" == 137 ]] \
+     && (( $(date +%s) - $2 >= cargo_timeout )); then
+    printf 'claudius: Cargo ran past CLAUDIUS_CARGO_TIMEOUT_SECONDS=%s and was stopped (TERM, then KILL after %ss); raise it, or set 0 to disable.\n' \
+      "$cargo_timeout" "$cargo_kill_grace" >&2
+    rc=124
+  fi
+}
+
 run_cargo() (
   exec 9>&-
   if [[ -n "$build_slot_fd" ]]; then exec {build_slot_fd}>&-; fi
   if [[ -n "$log_fd" ]]; then exec >&"$log_fd" 2>&1 {log_fd}>&-; fi
-  exec cargo "$@"
+  (( cargo_timeout > 0 )) || exec cargo "$@"
+  # timeout leads its own process group: on expiry it TERMs the group, then KILLs
+  # after the grace. Relay the caller's group TERM/INT there (as TERM: async jobs
+  # ignore INT); a TERM to the wrapper alone still leaves Cargo running. `<&0`
+  # keeps stdin, which async jobs would otherwise get as /dev/null.
+  timeout -k "$cargo_kill_grace" "$cargo_timeout" cargo "$@" <&0 &
+  timer=$!
+  trap 'kill -TERM -- "-$timer" 2>/dev/null || kill -TERM "$timer" 2>/dev/null' TERM INT
+  wait "$timer"
+  rc=$?
+  while kill -0 "$timer" 2>/dev/null; do wait "$timer"; rc=$?; done
+  # Some timeout builds KILL only their direct child: sweep the whole group.
+  if (( rc == 124 || rc == 137 )); then kill -KILL -- "-$timer" 2>/dev/null; fi
+  exit "$rc"
 )
 
 # Unrecorded run: output goes straight to the caller, nothing is logged or keyed.
 log_fd=""
 if (( ! ledger )); then
+  start=$(date +%s)
   trap 'exit 143' TERM
   run_cargo "$@"
   rc=$?
+  finish_timed_run "$rc" "$start"
   trap - TERM
   exit "$rc"
 fi
@@ -624,6 +664,7 @@ start=$(date +%s)
 trap 'exit 143' TERM
 run_cargo "$@"
 rc=$?
+finish_timed_run "$rc" "$start"
 log_bytes=""
 if [[ -n "$log_fd" ]]; then
   log_bytes=$(stat -c %s -- "$live_log" 2>/dev/null || stat -f %z "$live_log" 2>/dev/null)

@@ -28,7 +28,7 @@ N worktree agents forked from the SAME commit sharing a target dir (an unwrapped
 - Bare `cargo metadata` OUTSIDE the wrapper reports the shared dir, NOT the isolated one — don't locate a wrapper-built artifact with it.
 - Lock-wait contention across agents building DIFFERENT commits in the shared dir is rare, and queueing beats a cold cache — distinct from the same-HEAD hazard above.
 
-Knobs: `CLAUDIUS_TARGET_PREFIX` places the path-hashed dirs under a chosen root (e.g. `/data/target/<hash>`); unset keeps `<canonical>/claudius-checkouts/<hash>`. An explicit `CARGO_TARGET_DIR` via `CLAUDIUS_ISOLATE_TARGET=1` takes precedence — a manual escape hatch, never routine. `CLAUDIUS_MIN_FREE_GB` (default 10, `0` = off): a real build exits 75 without running cargo when the target dir's filesystem has less free space; the message names the dir to prune. Replays and introspection commands are unaffected.
+Knobs: `CLAUDIUS_TARGET_PREFIX` places the path-hashed dirs under a chosen root (e.g. `/data/target/<hash>`); unset keeps `<canonical>/claudius-checkouts/<hash>`. An explicit `CARGO_TARGET_DIR` via `CLAUDIUS_ISOLATE_TARGET=1` takes precedence — a manual escape hatch, never routine. `CLAUDIUS_MIN_FREE_GB` (default 10, `0` = off): a real build exits 75 without running cargo when the target dir's filesystem has less free space; the message names the dir to prune. Replays and introspection commands are unaffected. `CLAUDIUS_CARGO_TIMEOUT_SECONDS` (default 3600, `0` = off) bounds cargo's own run time, excluding build-slot waits: on expiry its process tree gets TERM, then KILL after 10 s, and the wrapper exits 124 without a ledger record.
 
 Caveats:
 
