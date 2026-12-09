@@ -271,3 +271,34 @@ def test_paths_from_different_repos_use_their_own_remote(
     code, out = run(capsys, str(repo["work"]), str(other / "work"))
     assert code == 0
     assert f"remote {sha[:7]} = local" in out
+
+
+@pytest.mark.parametrize("base", [(), ("--base", "origin/main")])
+def test_fetch_refreshes_base_excluded_by_fetch_refspec(
+    repo: dict, capsys, base: tuple
+) -> None:
+    """A narrow remote.<name>.fetch must not leave the base stale."""
+    work = repo["work"]
+    git(
+        work,
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/feature:refs/remotes/origin/feature",
+    )
+    git(repo["origin"], "switch", "-q", "main")
+    commit(repo["origin"], "b.txt", "b\n", "base moved")
+    code, out = run(capsys, "--fetch", *base, str(work))
+    assert "base origin/main +1 -1" in out
+    assert code == 0
+
+
+def test_missing_worktree_is_unknown(
+    repo: dict, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wt = repo["tmp"] / "wt"
+    git(repo["work"], "worktree", "add", "-q", "-b", "side", str(wt), "main")
+    subprocess.run(["rm", "-rf", str(wt)], check=True)
+    monkeypatch.chdir(repo["work"])
+    code, out = run(capsys)
+    assert "MISSING" in out
+    assert code == 1  # its HEAD, dirty state and operations were never inspected

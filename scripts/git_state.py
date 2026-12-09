@@ -10,11 +10,13 @@ rebase/merge/cherry-pick/revert/bisect, and the live remote head (one
 ``git ls-remote`` per repository and remote) compared with HEAD.
 
 Read-only: no fetch unless ``--fetch`` (plain ``git fetch <remote>`` for each
-branch's remote and the base's remote), and git runs with
+branch's remote and the base's remote, plus an explicit refspec for the base:
+``remote.<name>.fetch`` may exclude it), and git runs with
 ``GIT_OPTIONAL_LOCKS=0`` so ``status`` never writes the index.
 
 Exit: 0 every field known; 1 some field unknown (remote unreachable, base
-unresolved or not fetchable, fetch failed) or the listing cut by --limit;
+unresolved or not fetchable, fetch failed, worktree directory missing) or the
+listing cut by --limit;
 2 usage error or not a repository.
 """
 
@@ -181,6 +183,25 @@ def remote_of(cwd: str, ref: str) -> Optional[str]:
     return next((r for r in remotes if full.startswith(f"refs/remotes/{r}/")), None)
 
 
+def tracking_refspec(cwd: str, ref: str) -> Optional[tuple[str, str]]:
+    """(remote, explicit refspec refreshing remote-tracking ``ref``), or None.
+
+    Assumes the default ``refs/heads/X`` -> ``refs/remotes/<remote>/X`` mapping.
+    """
+    remote = remote_of(cwd, ref)
+    if not remote:
+        return None
+    full = git(cwd, "rev-parse", "--symbolic-full-name", ref).strip()
+    return remote, f"+refs/heads/{full.removeprefix(f'refs/remotes/{remote}/')}:{full}"
+
+
+def fetch(cwd: str, remote: str, refspecs: set, timeout: float) -> None:
+    """Plain fetch, then ``refspecs`` explicitly: the configured ones may skip them."""
+    git(cwd, "fetch", "--quiet", remote, timeout=timeout)
+    if refspecs:
+        git(cwd, "fetch", "--quiet", remote, *sorted(refspecs), timeout=timeout)
+
+
 def inspect(path: str, base: Optional[str], unfetched_base: bool = False) -> Tree:
     tree = Tree(path)
     if not os.path.isdir(path):
@@ -271,7 +292,7 @@ def main(argv: Optional[list] = None) -> int:
         paths = paths[: args.limit]
     notes, errors, unfetched = [], {}, set()
     lookups: dict[tuple, tuple[str, set]] = {}  # (repo, remote) -> (cwd, refs)
-    fetches: dict[tuple, str] = {}  # (repo, remote) -> cwd
+    fetches: dict[tuple, tuple[str, set]] = {}  # (repo, remote) -> (cwd, refspecs)
     for path in filter(os.path.isdir, paths):
         repo = repo_key(path)
         branch = try_git(path, "symbolic-ref", "--quiet", "--short", "HEAD")
@@ -280,16 +301,19 @@ def main(argv: Optional[list] = None) -> int:
             lookups.setdefault((repo, remote), (path, set()))[1].add(
                 f"refs/heads/{branch}"
             )
-            fetches.setdefault((repo, remote), path)
-        base_remote = remote_of(path, args.base) if args.base else remote
-        if base_remote:
-            fetches.setdefault((repo, base_remote), path)
+            fetches.setdefault((repo, remote), (path, set()))
+        base_ref = args.base or default_base(path, remote)
+        spec = tracking_refspec(path, base_ref) if base_ref else None
+        if spec:
+            fetches.setdefault((repo, spec[0]), (path, set()))[1].add(spec[1])
+        elif not args.base:
+            fetches.setdefault((repo, remote), (path, set()))
         elif args.fetch:
             unfetched.add(path)
     if args.fetch:
-        for (_, remote), cwd in fetches.items():
+        for (_, remote), (cwd, refspecs) in fetches.items():
             try:
-                git(cwd, "fetch", "--quiet", remote, timeout=args.timeout)
+                fetch(cwd, remote, refspecs, args.timeout)
             except GitError as exc:
                 notes.append(f"fetch {remote} in {cwd} failed: {exc}")
     trees = [inspect(path, args.base, path in unfetched) for path in paths]
@@ -305,6 +329,7 @@ def main(argv: Optional[list] = None) -> int:
     for tree in trees:
         if tree.missing:
             print(f"{tree.path} MISSING (prunable)\n  -")
+            unknown = True
             continue
         label = tree.branch or "detached"
         print(f"{tree.path} [{label}] {tree.head[:7] or '?'}")
