@@ -60,7 +60,8 @@ CONTROL = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f]")
 MAX_DETAIL = 8
 DIFF_ARGS = (  # independent of user diff config
     "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short",
-    "--no-renames", "--binary", "--src-prefix=a/", "--dst-prefix=b/",
+    "--ignore-submodules=none", "--no-renames", "--binary", "--src-prefix=a/",
+    "--dst-prefix=b/",
 )  # fmt: skip
 STACK_QUERY = (
     "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r)"
@@ -204,7 +205,7 @@ def remote_lease(cwd: str, branch: str, heads: tuple, timeout: float) -> str:
             (b for b in backups(cwd, branch) if is_ancestor(cwd, sha, b)), None
         )
         hint = (
-            f"; already rebased? verify with --verify {found}"
+            f"; already rebased? verify with --verify {shlex.quote(found)}"
             if found
             else ": integrate it first"
         )
@@ -232,7 +233,16 @@ def range_diff(cwd: str, old: str, new: str) -> tuple[dict, list]:
             counts[mark] = len(side)
             details += [f"  {mark} {clean(line)[:88]}" for line in side]
         return counts, details
-    out = git(cwd, "range-diff", "--no-color", old, new)
+    # range-diff's inner log ignores --ignore-submodules: override via config
+    regexp = r"^submodule\..*\.ignore$"
+    keys = try_git(
+        cwd, "config", "-f", ".gitmodules", "--name-only", "--get-regexp", regexp
+    )
+    unignore = [a for k in (keys or "").splitlines() for a in ("-c", f"{k}=none")]
+    out = git(
+        cwd, "-c", "diff.ignoreSubmodules=none", *unignore,
+        "range-diff", "--no-color", old, new,
+    )  # fmt: skip
     for line in out.splitlines():
         m = RANGE_LINE.match(line)
         if not m:
@@ -408,7 +418,11 @@ def nothing_to_rebase(cwd: str, branch: str, onto: str, head: str) -> int:
     earlier = next(
         (b for b in backups(cwd, branch) if not is_ancestor(cwd, b, head)), None
     )
-    hint = f"; verify an earlier rebase with --verify {earlier}" if earlier else ""
+    hint = (
+        f"; verify an earlier rebase with --verify {shlex.quote(earlier)}"
+        if earlier
+        else ""
+    )
     print(f"nothing to rebase: HEAD {head[:12]} already contains {onto}{hint}")
     return EXIT_OK
 

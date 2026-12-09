@@ -601,3 +601,51 @@ def test_refuses_mid_sequence_cherry_pick(repo: dict, capsys) -> None:
     code, out = run(capsys, repo, "origin/main")
     assert code == br.EXIT_REFUSED and "in progress" in out
     assert head(repo) == old
+
+
+@pytest.mark.parametrize("how", ["config", "gitmodules"])
+def test_ignored_submodule_bump_lost_in_rebase_is_changed(
+    repo: dict, capsys, how: str
+) -> None:
+    """diff.ignoreSubmodules / .gitmodules ignore=all must not hide a lost bump."""
+    work, origin = repo["work"], repo["origin"]
+    x = git(origin, "rev-parse", "HEAD")
+    git(origin, "update-index", "--add", "--cacheinfo", f"160000,{x},_sub")
+    if how == "gitmodules":
+        (origin / ".gitmodules").write_text(
+            '[submodule "_sub"]\n\tpath = _sub\n\turl = ./x\n\tignore = all\n',
+            encoding="utf-8",
+        )
+        git(origin, "add", ".gitmodules")
+    git(origin, "commit", "-qm", "add sub")
+    git(work, "fetch", "-q", "origin")
+    git(work, "rebase", "-q", "origin/main")
+    y = git(work, "rev-parse", "HEAD~1")
+    git(work, "update-index", "--cacheinfo", f"160000,{y},_sub")
+    commit(work, "g.txt", "g\n", "bump sub + g")
+    git(work, "push", "-qf", "origin", "feature")
+    if how == "config":
+        git(work, "config", "diff.ignoreSubmodules", "all")
+    move_base(repo)
+
+    def lose_bump(w: Path) -> None:
+        git(w, "update-index", "--cacheinfo", f"160000,{x},_sub")
+
+    backup = rebase_and_amend(repo, "feature", lose_bump)
+    code, out = run(capsys, repo, "origin/main", "--verify", backup)
+    assert "range-diff: 3 identical" not in out
+    assert "patch: CHANGED _sub" in out
+
+
+@pytest.mark.parametrize("pushed", [True, False])
+def test_backup_hints_are_shell_quoted(repo: dict, capsys, pushed: bool) -> None:
+    work = repo["work"]
+    git(work, "branch", "-q", "-m", "x;y$z")
+    if pushed:
+        git(work, "push", "-qu", "origin", "x;y$z")
+    move_base(repo)
+    code, out = run(capsys, repo, "origin/main")
+    assert code == 0, out
+    backup = next(ln.split()[1] for ln in out.splitlines() if ln.startswith("backup:"))
+    _, out = run(capsys, repo, "origin/main")
+    assert f"--verify {shlex.quote(backup)}" in out
