@@ -39,7 +39,7 @@ On a shared host, several Claude Code sessions each own a `~/.claude/teams/sessi
    - Last N lines of the transcript (what it was doing)
    - `git -C <cwd> log --oneline -5` (commits landed so far) and `git -C <cwd> branch --show-current`
    - Re-state its remaining scope explicitly in the new agent's spawn prompt — there is no shared task list to re-point at; the transcript tail and worktree diff are the only record of what's left
-   - Archive its inbox (rename `inboxes/<name>.json` → `inboxes/<name>.json.killed-<ts>`, keeping the per-agent `<name>` prefix so archives never collide) to keep the message history; bump to `model: opus` if the task needs deep analysis
+   - Archive its inbox (rename `inboxes/<name>.json` → `inboxes/<name>.json.killed-<ts>`, keeping the per-agent `<name>` prefix so archives never collide) to keep the message history; go up a tier (`delegate` § Token Economy) if the task needs deep analysis
    The worktree's commits and working-tree edits survive intact — only the agent process is replaced.
 4. **Escalate** — report to user after a second recovery attempt fails: agent name, stall duration, last tool call, transcript path.
 

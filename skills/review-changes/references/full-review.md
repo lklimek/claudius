@@ -4,7 +4,7 @@ Run in a coordinator context. Apply `delegate` § Independent Verification. If i
 
 ## Core passes
 
-Use the host's worker API or an available alternative tool: in Claude, the listed identity as the agent type; elsewhere, generic workers. Either way, explicitly supply the listed skill/pass paths and set each model per `delegate` § Token Economy — strong reasoning for all three passes (security, global optimum and reuse, requirements/path analysis); Adams' cross-repository reading needs a large-context model (Claude: Opus, 1M). `<role>` is the token used for file names and `prepare` labels.
+Use the host's worker API or an available alternative tool: in Claude, the listed identity as the agent type; elsewhere, generic workers. Either way, explicitly supply the listed skill/pass paths and set each model and effort per `delegate` § Token Economy — tier S for all three passes (security, global optimum and reuse, requirements/path analysis); Adams' cross-repository reading needs a large-context model (Claude: Opus, 1M). `<role>` is the token used for file names and `prepare` labels.
 
 | Name / Claude identity | `<role>` | Skill / pass | Focus |
 |---|---|---|---|
@@ -59,6 +59,6 @@ Dispatch all core passes independently, in parallel when host capacity permits; 
 
 **Collect before the turn ends.** Wait for every worker, reconcile coverage, then run consolidation through the final report. In Claude headless (`-p`) runs, issue every reviewer `Agent` call in one message and wait in-turn — a headless run ends at the first turn end and abandons background reviewers; interactively, collect every completion before consolidation; in Codex use the native wait/status tools. Never end with outstanding reviewers.
 
-Honor an explicit user model choice, but before an override would downgrade the security pass below the strong tier, stop and confirm the user really means it — a blanket "review with Sonnet" does not silently trade away security depth. Otherwise retain the strong-model requirement. Report unavailable requested models instead of inventing aliases.
+Honor an explicit user model choice, but before an override would downgrade the security pass below tier S, stop and confirm the user really means it — a blanket "review with Sonnet" does not silently trade away security depth. Otherwise retain tier S. Report unavailable requested models instead of inventing aliases.
 
 If the review reveals areas needing deeper investigation: spawn additional agents with narrower scope, re-review specific files with different checklists, audit forked dependencies against upstream.

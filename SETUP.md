@@ -227,8 +227,9 @@ The `memcan` plugin requires Docker Compose for Qdrant (vector DB) and optionall
 | Smythe | `security-best-practices` — security audit pass |
 | Trillian | `technical-writing` |
 | Diziet | `product-design` |
+| Deep Thought | `delegate` — consultant: read-only advice |
 
-Version 10 moves agent logic into skills. In Claude Code, the eight `agents/` identities (`claudius:<identity>`) add personality, a model fallback (see each file's frontmatter), a least-privilege tool list (except the unrestricted coordinator), and preloaded namespaced skills (`claudius:<skill>`); each body also invokes those skills through the Skill tool, because teammates and `--agent` sessions get no preload. Dispatchers still set the model per spawn. In Codex, native workers load the same skills directly. The external Codex launcher instructions are references under `delegate`, loaded conditionally when Codex is available and external delegation is relevant. Without it, delegation continues with available native workers.
+Version 10 moves agent logic into skills. In Claude Code, the nine `agents/` identities (`claudius:<identity>`) add personality, model and effort fallbacks (see each file's frontmatter), a least-privilege tool list (except the unrestricted coordinator), and preloaded namespaced skills (`claudius:<skill>`); each body also invokes those skills through the Skill tool, because teammates and `--agent` sessions get no preload. Dispatchers still set model and effort per spawn (`delegate` § Token Economy). In Codex, native workers load the same skills directly. The external Codex launcher instructions are references under `delegate`, loaded conditionally when Codex is available and external delegation is relevant. Without it, delegation continues with available native workers.
 
 ### Review modes
 

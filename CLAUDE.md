@@ -19,7 +19,7 @@ schemas/            # JSON Schema definitions for shared data formats
 
 ## Roles
 
-Working logic lives in skills. Files in `agents/` contain only identity, personality, host configuration (least-privilege `tools`, a `model` fallback, `color`), and mandatory role-skill loading; never duplicate workflows or policy there. Hosts supporting these identities may use them; other hosts use generic workers with the same skills. List skills in `skills:` as namespaced `claudius:<skill>` (a bare name can resolve to a bundled command), and have each body invoke them via the Skill tool at task start — teammates and `--agent` sessions get no preload, and relative links don't resolve from agent bodies. Dispatchers set the model on every spawn; frontmatter `model` is only the Claude fallback.
+Working logic lives in skills. Files in `agents/` contain only identity, personality, host configuration (least-privilege `tools`, `model` and `effort` fallbacks, `color`), and mandatory role-skill loading; never duplicate workflows or policy there. Hosts supporting these identities may use them; other hosts use generic workers with the same skills. List skills in `skills:` as namespaced `claudius:<skill>` (a bare name can resolve to a bundled command), and have each body invoke them via the Skill tool at task start — teammates and `--agent` sessions get no preload, and relative links don't resolve from agent bodies. Dispatchers set model and effort on every spawn; frontmatter is only the Claude fallback.
 
 Ordinary review uses `review-changes` basic mode. Both modes share requirements, execution-path coverage, and the [two-provider gate](skills/review-changes/SKILL.md#two-provider-gate).
 

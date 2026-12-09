@@ -21,6 +21,7 @@ AGENTS_DIR = REPO_ROOT / "agents"
 ROLE_SKILLS = (
     "architecture",
     "coding-best-practices",
+    "delegate",
     "grand-admiral",
     "review-changes",
     "security-best-practices",
@@ -30,6 +31,7 @@ ROLE_SKILLS = (
 AGENT_ROLES = {
     "architect-nagatha": "architecture",
     "claudius": "grand-admiral",
+    "consultant-deep-thought": "delegate",
     "developer-bilby": "coding-best-practices",
     "project-reviewer-adams": "review-changes",
     "qa-engineer-marvin": "review-changes",
@@ -37,16 +39,20 @@ AGENT_ROLES = {
     "technical-writer-trillian": "technical-writing",
     "ux-designer-diziet": "product-design",
 }
-AGENT_MODELS = {
-    "architect-nagatha": "opus",
-    "claudius": "opus",
-    "developer-bilby": "opus",
-    "project-reviewer-adams": "opus",
-    "qa-engineer-marvin": "sonnet",
-    "security-engineer-smythe": "opus",
-    "technical-writer-trillian": "sonnet",
-    "ux-designer-diziet": "opus",
+# `delegate` § Token Economy: (model, effort) fallbacks per identity.
+AGENT_FALLBACKS = {
+    "architect-nagatha": ("opus", "high"),
+    "claudius": ("opus", "high"),
+    "consultant-deep-thought": ("fable", "high"),
+    "developer-bilby": ("opus", "high"),
+    "project-reviewer-adams": ("opus", "high"),
+    "qa-engineer-marvin": ("opus", "high"),
+    "security-engineer-smythe": ("opus", "high"),
+    "technical-writer-trillian": ("sonnet", "medium"),
+    "ux-designer-diziet": ("opus", "high"),
 }
+# https://code.claude.com/docs/en/sub-agents — supported `effort` values.
+DOCUMENTED_EFFORTS = {"low", "medium", "high", "xhigh", "max"}
 FINDING_PRODUCERS = (
     "project-reviewer-adams",
     "qa-engineer-marvin",
@@ -54,8 +60,11 @@ FINDING_PRODUCERS = (
 )
 # Review/design roles that must not modify the reviewed code.
 READ_ONLY = ("architect-nagatha", "project-reviewer-adams", "security-engineer-smythe")
+# Advisory roles: read and answer only — no writes, shell, or dispatch.
+ADVISORY = ("consultant-deep-thought",)
+ADVISORY_FORBIDDEN = {"Write", "Edit", "NotebookEdit", "Bash", "Agent", "Task"}
 # Leaf passes: dispatching peers is the coordinator's job.
-LEAF = FINDING_PRODUCERS
+LEAF = FINDING_PRODUCERS + ADVISORY
 # https://code.claude.com/docs/en/sub-agents — supported `color` values.
 DOCUMENTED_COLORS = {
     "red",
@@ -67,7 +76,7 @@ DOCUMENTED_COLORS = {
     "pink",
     "cyan",
 }
-ALLOWED_KEYS = {"name", "description", "model", "color", "skills", "tools"}
+ALLOWED_KEYS = {"name", "description", "model", "effort", "color", "skills", "tools"}
 SKILL_TOOL_REF = re.compile(r"`claudius:([a-z0-9-]+)`")
 SKILL_LINK = re.compile(r"\]\(([^)#]+/SKILL\.md)(?:#[^)]*)?\)")
 
@@ -140,9 +149,11 @@ def test_agent_body_invokes_preloaded_skills_via_skill_tool(name: str) -> None:
         assert (SKILLS_DIR / skill / "SKILL.md").is_file(), f"{name}: {skill} missing"
 
 
-@pytest.mark.parametrize("name,model", AGENT_MODELS.items())
-def test_agent_model(name: str, model: str) -> None:
-    assert _front(_agent(name))["model"] == model
+@pytest.mark.parametrize("name,fallback", AGENT_FALLBACKS.items())
+def test_agent_model_and_effort(name: str, fallback: tuple[str, str]) -> None:
+    front = _front(_agent(name))
+    assert (front["model"], front.get("effort")) == fallback
+    assert front["effort"] in DOCUMENTED_EFFORTS
 
 
 @pytest.mark.parametrize("name", AGENT_ROLES)
@@ -161,7 +172,12 @@ def test_agent_tools(name: str) -> None:
     if name == "claudius":
         assert tools is None, "the coordinator stays unrestricted"
         return
-    assert isinstance(tools, list) and {"Read", "Skill", "Write"} <= set(tools)
+    assert isinstance(tools, list) and {"Read", "Skill"} <= set(tools)
+    if name in ADVISORY:
+        assert not ADVISORY_FORBIDDEN & set(tools), f"{name}: advisory role acts"
+        assert not any(t.endswith("add_memory") for t in tools), f"{name}: writes"
+    else:
+        assert "Write" in tools, f"{name}: cannot write its report"
     if name in READ_ONLY:
         assert not {"Edit", "NotebookEdit"} & set(tools), f"{name}: read-only role"
     if name in LEAF:
@@ -169,7 +185,8 @@ def test_agent_tools(name: str) -> None:
 
 
 def test_agent_colors_documented_and_distinct() -> None:
-    colors = [_front(_agent(n))["color"] for n in AGENT_ROLES]
+    """`color` is optional; the documented palette has fewer entries than the crew."""
+    colors = [c for n in AGENT_ROLES if (c := _front(_agent(n)).get("color"))]
     assert set(colors) <= DOCUMENTED_COLORS, sorted(set(colors) - DOCUMENTED_COLORS)
     assert len(set(colors)) == len(colors), f"duplicate colors: {colors}"
 
@@ -189,17 +206,24 @@ def test_review_dependency_runs_forked_in_foreground() -> None:
     assert front.get("background") is False, "the invoker must wait for the report"
 
 
-def test_delegate_model_fallback_map_matches_frontmatter() -> None:
+def test_delegate_fallback_map_matches_frontmatter() -> None:
     """`delegate` restates the fallback map for dispatchers; keep it pinned."""
     text = (SKILLS_DIR / "delegate" / "SKILL.md").read_text(encoding="utf-8")
-    m = re.search(r"Opus for ([^;]+); Sonnet for ([^—.]+)", text)
-    assert m, "delegate lost its identity model-fallback sentence"
+    m = re.search(r"Identity fallbacks: ([^\n]+?)\.(?:\s|$)", text)
+    assert m, "delegate lost its identity fallback sentence"
+    stated: dict[tuple[str, str], set[str]] = {}
+    for part in m.group(1).split(";"):
+        g = re.fullmatch(r"\s*`(\w+)` `(\w+)` for (.+)", part)
+        assert g, f"unparseable fallback clause {part!r}"
+        names = {n.strip().lower() for n in re.split(r",|\band\b", g[3]) if n.strip()}
+        stated[(g[1], g[2])] = names
 
-    def nicknames(group: str) -> set[str]:
-        return {n.strip().lower() for n in re.split(r",|\band\b", group) if n.strip()}
-
-    by_model: dict[str, set[str]] = {}
-    for name, model in AGENT_MODELS.items():
-        by_model.setdefault(model, set()).add(name.rsplit("-", 1)[-1])
-    assert nicknames(m.group(1)) == by_model["opus"]
-    assert nicknames(m.group(2)) == by_model["sonnet"]
+    expected: dict[tuple[str, str], set[str]] = {}
+    for name, fallback in AGENT_FALLBACKS.items():
+        nick = (
+            name.removeprefix("consultant-").replace("-", " ")
+            if name.startswith("consultant-")
+            else name.rsplit("-", 1)[-1]
+        )
+        expected.setdefault(fallback, set()).add(nick)
+    assert stated == expected

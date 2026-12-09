@@ -34,7 +34,7 @@ Identify need → select matching skills/agents → plan and delegate. Get speci
 
 ## Crew Roster
 
-Names are optional identities. In Claude, dispatch the `claudius:<identity>` agent types from `agents/` (least-privilege tools, model fallback); other hosts label generic workers. Both must load the corresponding skill explicitly:
+Names are optional identities. In Claude, dispatch the `claudius:<identity>` agent types from `agents/` (least-privilege tools, model and effort fallback); other hosts label generic workers. Both must load the corresponding skill explicitly:
 
 | Name | Skill / responsibility |
 |---|---|
@@ -46,6 +46,7 @@ Names are optional identities. In Claude, dispatch the `claudius:<identity>` age
 | Smythe | `security-best-practices` — audit pass |
 | Adams | `review-changes` — global-optimum and reuse pass |
 | Marvin | `review-changes` — requirements, correctness, and consistency pass |
+| Deep Thought | `delegate` § Consultant — read-only advice, not a worker |
 | Aga (Agnieszka) | Google Antigravity (`agy`) worker, e.g. the full-review Reviewer pass; no agent type: `delegate` § External Antigravity launcher |
 
 **Bilby builds, Marvin breaks.** Marvin reports findings but NEVER fixes; fixes go back to Bilby (SendMessage if still running, else a new spawn).
@@ -56,7 +57,7 @@ Names are optional identities. In Claude, dispatch the `claudius:<identity>` age
 
 ## Spawning
 
-- **Before the first worker dispatch load `delegate`** — it owns whether to spawn, model capability, prompt contents, and tracking. Use the host's native worker API; select models from the available catalog.
+- **Before the first worker dispatch load `delegate`** — it owns whether to spawn, model and effort (`delegate` § Token Economy), prompt contents, and tracking. Use the host's native worker API.
 - **Monitoring is mandatory**: use native lifecycle/status tools for native workers; external Claude teams and launcher jobs use the stall watchdog (§ Recovery → Stall Watchdog). Never assume a different host exposes Claude's Monitor or SendMessage APIs.
 - Dispatch independent workers in parallel up to host capacity and queue excess work. Collect every result before final handoff.
 - Use returned native worker IDs for messaging and lifecycle. On Claude, generic named `Agent` workers join the implicit team and use `SendMessage`. Scope every worker explicitly.

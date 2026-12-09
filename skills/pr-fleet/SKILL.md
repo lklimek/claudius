@@ -35,7 +35,7 @@ Fix `blocking` findings and introduced MEDIUM+ defects locally (`severity` § 5)
 
 ## Round close
 
-A round closes only with the CI result on the pushed head. Red CI is a finding of that round; pending required checks are not green; skipped checks count as absent and block nothing.
+A round closes only with the CI result on the pushed head. Then recount review rounds (`delegate` § Review-Round Escalation). Red CI is a finding of that round; pending required checks are not green; skipped checks count as absent and block nothing.
 
 ## Base updates
 
