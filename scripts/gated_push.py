@@ -5,18 +5,22 @@ Usage: gated_push.py [-C PATH] [--remote R] [--pr N | --base BRANCH]
                      [--expect-head SHA] [--lease SHA] [--gate-bot LOGIN]
                      [--dry-run]
 
-Gates, in order: no operation in progress; branch checked out and not a base
-branch (main, master, dev, develop, trunk, vX.Y-dev, the PR/target base, or the
-remote's live default branch); with --pr, the PR's head branch is this branch
-and its head repository is --remote's GitHub repository; clean worktree
-including untracked files; HEAD equals --expect-head (the reviewed head SHA);
-the base (PR base, else --base, else the remote's default branch) is fetched
-and is an ancestor of HEAD; the live remote tip is known and either equals
-HEAD (nothing to push), is an ancestor (fast-forward) or equals --lease (forced
-with ``--force-with-lease``, never plain ``--force``); with --gate-bot or
-GATE_BOT (requires --pr), ``pr_watch.py gate`` reports no running review. Then
-pushes the exact SHA without tags or submodules and checks it with
-``git ls-remote``. --dry-run stops before the push and prints the plan.
+Gates, in order: no operation in progress (incl. a cherry-pick/revert sequence
+or bisect); branch checked out; --remote has exactly one push URL (after
+insteadOf/pushInsteadOf), used for every live check; not a base branch (main,
+master, dev, develop, trunk, vX.Y-dev, the PR/target base, or the push
+destination's live default branch); with --pr, the PR's head branch is this
+branch and its head repository is the GitHub repository of --remote's
+configured push URL; clean worktree including untracked files; HEAD equals
+--expect-head (the reviewed head SHA, resolved as an object ID, never a ref);
+the base (PR base from the PR's target repository, else --base, else that
+default branch) is fetched and is an ancestor of HEAD; the live tip at the push
+URL is known and either equals HEAD (nothing to push), is an ancestor
+(fast-forward) or equals --lease (forced with ``--force-with-lease``, never
+plain ``--force``); with --gate-bot or GATE_BOT (requires --pr),
+``pr_watch.py gate`` reports no running review. Then pushes the exact SHA
+without tags or submodules and checks it with ``git ls-remote`` at the push
+URL. --dry-run stops before the push and prints the plan.
 
 These are the mechanical gates of git-and-github § Before Every Push only: the
 review gate, bot reconciliation and force-push approval stay with the caller.
@@ -43,6 +47,11 @@ from origin_freshness import git_env
 
 EXIT_OK, EXIT_REFUSED, EXIT_HOLD, EXIT_PUSH_FAILED = 0, 1, 3, 4
 GATE_IDLE, GATE_REVIEWING = 0, 3  # pr_watch.py gate exit codes
+GITHUB_URL = re.compile(
+    r"(?:(?:https?|ssh|git)://(?:[^@/]+@)?github\.com(?::\d+)?/|(?:[^@/:]+@)?github\.com:)"
+    r"([A-Za-z0-9-]+)/([A-Za-z0-9._-]+?)(?:\.git)?/?",
+    re.I,
+)
 BASE_BRANCH = re.compile(r"^(main|master|dev|develop|trunk)$|^v\d+(\.\d+)*-dev$")
 CONTROL = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f]")
 PR_WATCH = Path(__file__).resolve().parent / "pr_watch.py"
@@ -124,12 +133,12 @@ def run_gate(args: list, cwd: str) -> tuple[int, str, str]:
     return run_cmd([sys.executable, str(PR_WATCH), "gate", *args], cwd)
 
 
-def live_tip(cwd: str, remote: str, ref: str, timeout: float) -> str:
-    """Live SHA of ``ref`` on ``remote`` ("" if absent); Stop when unknown."""
+def live_tip(cwd: str, url: str, ref: str, timeout: float) -> str:
+    """Live SHA of ``ref`` at push ``url`` ("" if absent); Stop when unknown."""
     try:
-        out = git(cwd, "ls-remote", remote, ref, timeout=timeout)
+        out = git(cwd, "ls-remote", url, ref, timeout=timeout)
     except GitError as exc:
-        raise Stop(EXIT_REFUSED, f"remote {remote} unknown ({exc})") from None
+        raise Stop(EXIT_REFUSED, f"remote tip unknown ({exc})") from None
     for line in out.splitlines():
         sha, _, name = line.partition("\t")
         if name == ref:
@@ -137,15 +146,15 @@ def live_tip(cwd: str, remote: str, ref: str, timeout: float) -> str:
     return ""
 
 
-def default_branch(cwd: str, remote: str, timeout: float) -> str:
+def default_branch(cwd: str, url: str, timeout: float) -> str:
     try:
-        out = git(cwd, "ls-remote", "--symref", remote, "HEAD", timeout=timeout)
+        out = git(cwd, "ls-remote", "--symref", url, "HEAD", timeout=timeout)
     except GitError as exc:
         raise Stop(EXIT_REFUSED, f"remote default branch unknown ({exc})") from None
     m = re.search(r"^ref: refs/heads/(\S+)\tHEAD$", out, re.M)
     if not m:
         raise Stop(
-            EXIT_REFUSED, f"remote default branch unknown: {remote} has no HEAD symref"
+            EXIT_REFUSED, "remote default branch unknown: push URL has no HEAD symref"
         )
     return m.group(1)
 
@@ -171,13 +180,38 @@ def pr_info(gh: Runner, cwd: str, pr: int) -> dict:
     return info
 
 
-def remote_repo(cwd: str, remote: str) -> Optional[str]:
-    """``owner/name`` of the remote's raw push URL on GitHub, or None."""
-    url = try_git(cwd, "config", f"remote.{remote}.pushurl") or try_git(
-        cwd, "config", f"remote.{remote}.url"
-    )
-    m = re.search(r"github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?$", url or "")
+def github_repo(url: str) -> Optional[str]:
+    """``owner/name`` if ``url`` is a github.com repository URL, else None."""
+    m = GITHUB_URL.fullmatch(url)
     return f"{m.group(1)}/{m.group(2)}" if m else None
+
+
+def push_target(cwd: str, remote: str) -> tuple[str, Optional[str]]:
+    """The remote's one effective push URL and its configured URL's GitHub repo.
+
+    insteadOf rewrites are trusted aliases of the configured repository.
+    """
+    urls = try_git(cwd, "remote", "get-url", "--push", "--all", remote) or ""
+    urls = urls.splitlines()
+    raw = (
+        try_git(cwd, "config", "--get-all", f"remote.{remote}.pushurl")
+        or try_git(cwd, "config", "--get-all", f"remote.{remote}.url")
+        or ""
+    ).splitlines()
+    if len(urls) != 1 or len(raw) != 1:
+        raise Stop(
+            EXIT_REFUSED,
+            f"remote {remote} needs exactly one push URL, has {max(len(urls), len(raw))}",
+        )
+    return urls[0], github_repo(raw[0])
+
+
+def object_id(cwd: str, sha: str) -> Optional[str]:
+    """Full ID of the one local object ``sha`` abbreviates; refs never match."""
+    if not re.fullmatch(r"[0-9a-f]{7,40}", sha):
+        return None
+    found = (try_git(cwd, "rev-parse", f"--disambiguate={sha}") or "").splitlines()
+    return found[0] if len(found) == 1 else None
 
 
 def check(args: argparse.Namespace, gh: Runner, gate: Runner) -> tuple[list, dict]:
@@ -189,6 +223,8 @@ def check(args: argparse.Namespace, gh: Runner, gate: Runner) -> tuple[list, dic
         ("MERGE_HEAD", "merge"),
         ("CHERRY_PICK_HEAD", "cherry-pick"),
         ("REVERT_HEAD", "revert"),
+        ("sequencer", "cherry-pick/revert sequence"),
+        ("BISECT_LOG", "bisect"),
     ):
         path = try_git(cwd, "rev-parse", "--git-path", name)
         if path and os.path.exists(os.path.join(cwd, path)):
@@ -196,6 +232,7 @@ def check(args: argparse.Namespace, gh: Runner, gate: Runner) -> tuple[list, dic
     branch = try_git(cwd, "symbolic-ref", "--quiet", "--short", "HEAD")
     if not branch:
         raise Stop(EXIT_REFUSED, "detached HEAD: check out the branch to push")
+    url, pushed_to = push_target(cwd, args.remote)
     info = pr_info(gh, cwd, args.pr) if args.pr else {}
     if info and info["headRefName"] != branch:
         raise Stop(
@@ -203,7 +240,6 @@ def check(args: argparse.Namespace, gh: Runner, gate: Runner) -> tuple[list, dic
             f"PR #{args.pr} head is {clean(info['headRefName'])}, not {branch}",
         )
     if info:
-        pushed_to = remote_repo(cwd, args.remote)
         if not pushed_to or pushed_to.lower() != info["head_repo"].lower():
             raise Stop(
                 EXIT_REFUSED,
@@ -221,48 +257,45 @@ def check(args: argparse.Namespace, gh: Runner, gate: Runner) -> tuple[list, dic
     if args.expect_head:
         if not re.fullmatch(r"[0-9a-f]{7,40}", args.expect_head):
             raise Stop(EXIT_REFUSED, f"--expect-head {args.expect_head}: need a SHA")
-        expected = try_git(cwd, "rev-parse", "--verify", "--quiet", args.expect_head)
-        if expected != head:
+        if object_id(cwd, args.expect_head) != head:
             raise Stop(
                 EXIT_REFUSED, f"HEAD {head[:12]} is not the expected {args.expect_head}"
             )
-    default = default_branch(cwd, args.remote, args.timeout)
+    default = default_branch(cwd, url, args.timeout)
     if branch == default:
         raise Stop(
             EXIT_REFUSED, f"{branch} is the remote default branch: never push it"
         )
     base = base or default
+    source = fetch_from = args.remote
     tracking = f"refs/remotes/{args.remote}/{base}"
+    refspec = f"+refs/heads/{base}:{tracking}"
+    if info and info["repo"].lower() != info["head_repo"].lower():
+        # fork PR: the base lives in the target repository, not the push remote
+        source, tracking, refspec = info["repo"], "FETCH_HEAD", f"refs/heads/{base}"
+        fetch_from = f"https://github.com/{source}"
     try:
-        git(
-            cwd,
-            "fetch",
-            "--quiet",
-            args.remote,
-            f"+refs/heads/{base}:{tracking}",
-            timeout=args.timeout,
-        )
+        git(cwd, "fetch", "--quiet", fetch_from, refspec, timeout=args.timeout)
     except GitError as exc:
-        raise Stop(EXIT_REFUSED, f"fetch {args.remote}/{base} failed: {exc}") from None
+        raise Stop(EXIT_REFUSED, f"fetch {source}/{base} failed: {exc}") from None
     base_sha = git(cwd, "rev-parse", tracking)
     if try_git(cwd, "merge-base", "--is-ancestor", base_sha, head) is None:
         raise Stop(
             EXIT_REFUSED,
-            f"fetched {args.remote}/{base} {base_sha[:12]} is not an ancestor of HEAD: "
+            f"fetched {source}/{base} {base_sha[:12]} is not an ancestor of HEAD: "
             "integrate the base (merge-base skill)",
         )
     ref = f"refs/heads/{branch}"
-    tip = live_tip(cwd, args.remote, ref, args.timeout)
+    tip = live_tip(cwd, url, ref, args.timeout)
     lease = ""
     if args.lease:  # a SHA the caller checked, never a ref that may be stale
-        if re.fullmatch(r"[0-9a-f]{7,40}", args.lease):
-            lease = try_git(cwd, "rev-parse", "--verify", "--quiet", args.lease) or ""
+        lease = object_id(cwd, args.lease) or ""
         if not lease and re.fullmatch(r"[0-9a-f]{40}", args.lease):
             lease = args.lease
         if not lease:
             raise Stop(EXIT_REFUSED, f"--lease {args.lease}: need a commit SHA")
-    facts = {"branch": branch, "head": head, "base": f"{args.remote}/{base}"}
-    facts.update(base_sha=base_sha, tip=tip, repo=info.get("repo"))
+    facts = {"branch": branch, "head": head, "base": f"{source}/{base}"}
+    facts.update(base_sha=base_sha, tip=tip, repo=info.get("repo"), url=url)
     if tip == head:
         return [], facts
     if lease:
@@ -290,6 +323,7 @@ def check(args: argparse.Namespace, gh: Runner, gate: Runner) -> tuple[list, dic
             raise Stop(EXIT_REFUSED, f"bot gate unknown, exit {rc} ({detail})")
         facts["gate"] = detail
     flags = ["--no-follow-tags", "--recurse-submodules=no", *push]
+    # by name: its one push URL is ``url``, and git updates the tracking ref
     return ["push", *flags, args.remote, f"{head}:{ref}"], facts
 
 
@@ -344,7 +378,7 @@ def main(
             print(f"FAILED: git push: {exc}")
         try:
             now = live_tip(
-                args.cwd, args.remote, f"refs/heads/{facts['branch']}", args.timeout
+                args.cwd, facts["url"], f"refs/heads/{facts['branch']}", args.timeout
             )
         except Stop as exc:
             now = f"unknown: {exc}"

@@ -355,3 +355,148 @@ def test_missing_remote_head_symref_names_the_cause(repo: dict, capsys) -> None:
     code, out = run(capsys, repo, "--base", "main")
     assert code == gp.EXIT_REFUSED
     assert "HEAD symref" in out and "--base" not in out
+
+
+def bare_copy(repo: dict, name: str) -> Path:
+    git(repo["tmp"], "clone", "-q", "--bare", str(repo["origin"]), name)
+    return repo["tmp"] / name
+
+
+@pytest.mark.parametrize("how", ["pushurl", "pushInsteadOf"])
+def test_tip_and_verify_use_the_push_destination(repo: dict, capsys, how) -> None:
+    work = repo["work"]
+    git(work, "push", "-q", "origin", "feature")  # fetch URL is up to date
+    mirror = bare_copy(repo, "mirror.git")
+    git(mirror, "branch", "-f", "feature", git(work, "rev-parse", "HEAD~1"))
+    if how == "pushurl":
+        git(work, "config", "remote.origin.pushurl", str(mirror))
+    else:
+        git(work, "config", f"url.{mirror}.pushInsteadOf", "https://github.com/o/r")
+    code, out = run(capsys, repo)
+    assert code == 0, out
+    assert git(mirror, "rev-parse", "feature") == head(repo)
+    assert "verified" in out
+
+
+def test_multiple_push_urls_are_refused(repo: dict, capsys) -> None:
+    work = repo["work"]
+    mirror = bare_copy(repo, "mirror.git")
+    git(work, "config", "--add", "remote.origin.pushurl", str(repo["origin"]))
+    git(work, "config", "--add", "remote.origin.pushurl", str(mirror))
+    before = remote(repo)
+    code, out = run(capsys, repo)
+    assert code == gp.EXIT_REFUSED and "push URL" in out
+    assert remote(repo) == before
+    assert git(mirror, "rev-parse", "feature") == before
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://notgithub.com/o/r.git",
+        "https://example.invalid/github.com/o/r.git",
+        "https://github.com.example.invalid/o/r.git",
+        "git@notgithub.com:o/r.git",
+        "https://github.com/o/r/extra",
+    ],
+)
+def test_pr_remote_must_be_exactly_github(repo: dict, capsys, url: str) -> None:
+    work = repo["work"]
+    git(work, "config", f"url.{repo['origin']}.insteadOf", url)
+    git(work, "remote", "set-url", "origin", url)
+    before = remote(repo)
+    code, out = run(capsys, repo, "--pr", "7")
+    assert code == gp.EXIT_REFUSED and "not a GitHub URL" in out
+    assert remote(repo) == before
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://github.com/o/r",
+        "https://github.com/o/r.git",
+        "https://user@GitHub.com/o/r/",
+        "git@github.com:o/r.git",
+        "github.com:o/r",
+        "ssh://git@github.com/o/r.git",
+        "ssh://git@github.com:22/o/r",
+    ],
+)
+def test_github_url_forms(url: str) -> None:
+    assert gp.github_repo(url) == "o/r"
+
+
+def fork_pr_repo(repo: dict) -> Path:
+    """Push remote = someone/fork (its own bare repo); the PR targets o/r."""
+    work = repo["work"]
+    fork = bare_copy(repo, "fork.git")
+    git(work, "config", f"url.{fork}.insteadOf", "https://github.com/someone/fork")
+    git(work, "remote", "set-url", "origin", "https://github.com/someone/fork")
+    return fork
+
+
+def test_fork_pr_base_is_fetched_from_the_target_repo(repo: dict, capsys) -> None:
+    fork = fork_pr_repo(repo)
+    git(repo["tmp"], "clone", "-q", str(repo["origin"]), "other")
+    commit(repo["tmp"] / "other", "b.txt", "b\n", "target base moved")
+    git(repo["tmp"] / "other", "push", "-q", "origin", "main")
+    before = git(fork, "rev-parse", "feature")
+    code, out = run(capsys, repo, "--pr", "7", gh=FakeGh(head_repo="someone/fork"))
+    assert code == gp.EXIT_REFUSED and "not an ancestor" in out  # fork main is stale
+    assert git(fork, "rev-parse", "feature") == before
+
+
+def test_fork_pr_base_absent_from_fork_is_not_needed(repo: dict, capsys) -> None:
+    fork = fork_pr_repo(repo)
+    git(repo["origin"], "branch", "release", "main")
+    gh = FakeGh(head_repo="someone/fork", base="release")
+    code, out = run(capsys, repo, "--pr", "7", gh=gh)
+    assert code == 0, out
+    assert git(fork, "rev-parse", "feature") == head(repo)
+
+
+def test_hex_named_branch_is_not_an_expected_head(repo: dict, capsys) -> None:
+    git(repo["work"], "branch", "deadbee0", "HEAD")
+    before = remote(repo)
+    code, out = run(capsys, repo, "--expect-head", "deadbee0")
+    assert code == gp.EXIT_REFUSED and "expected" in out
+    assert remote(repo) == before
+
+
+def test_hex_named_branch_is_not_a_lease(repo: dict, capsys) -> None:
+    work = repo["work"]
+    tip = remote(repo)
+    git(work, "reset", "-q", "--hard", "HEAD~2")
+    commit(work, "r.txt", "r\n", "rewritten")
+    git(work, "branch", "deadbee0", tip)
+    code, out = run(capsys, repo, "--lease", "deadbee0")
+    assert code == gp.EXIT_REFUSED and "lease" in out
+    assert remote(repo) == tip
+    code, _ = run(capsys, repo, "--lease", tip[:12])  # a real short SHA still works
+    assert code == 0 and remote(repo) == head(repo)
+
+
+def test_refuses_unfinished_cherry_pick_sequence(repo: dict, capsys) -> None:
+    work = repo["work"]
+    git(work, "switch", "-qc", "side")
+    commit(work, "g.txt", "side\n", "s1")
+    commit(work, "h.txt", "h\n", "s2")
+    git(work, "switch", "-q", "feature")
+    commit(work, "g.txt", "mine\n", "m")
+    git(work, "cherry-pick", "side~1", "side", check=False)  # s1 conflicts
+    (work / "g.txt").write_text("resolved\n", encoding="utf-8")
+    git(work, "add", "g.txt")
+    git(work, "commit", "-q", "--no-edit")  # drops CHERRY_PICK_HEAD, keeps sequencer
+    assert git(work, "status", "--porcelain") == ""
+    before = remote(repo)
+    code, out = run(capsys, repo)
+    assert code == gp.EXIT_REFUSED and "in progress" in out
+    assert remote(repo) == before
+
+
+def test_refuses_during_bisect(repo: dict, capsys) -> None:
+    git(repo["work"], "bisect", "start")  # stays on feature, worktree clean
+    before = remote(repo)
+    code, out = run(capsys, repo)
+    assert code == gp.EXIT_REFUSED and "bisect in progress" in out
+    assert remote(repo) == before
