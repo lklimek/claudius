@@ -247,8 +247,10 @@ worktree_tree() {
 
 # Cargo reads .cargo/config{,.toml} from the cwd and each parent (not from the
 # --manifest-path dir) plus $CARGO_HOME; files outside the tree are hashed here.
+# Cargo walks the physical cwd, so symlinks are resolved first.
 cargo_config_hash() {
-  local dir=$PWD f
+  local dir f
+  dir=$(pwd -P 2>/dev/null) || dir=$PWD
   {
     while :; do
       for f in "$dir/.cargo/config.toml" "$dir/.cargo/config"; do
@@ -300,11 +302,11 @@ compute_key() {
 # The tree records a submodule's commit, not its working tree. Run unrecorded
 # while a submodule has local edits rather than key on partial state.
 dirty_submodule() {
-  local path paths=()
-  while IFS=$'\t' read -r _ path; do paths+=("$path"); done \
-    < <(git -C "$checkout_root" ls-files -s 2>/dev/null | grep '^160000 ')
+  local entry paths=()
+  while IFS= read -r -d '' entry; do paths+=("${entry#*$'\t'}"); done \
+    < <(git -C "$checkout_root" ls-files -s -z 2>/dev/null | grep -z '^160000 ')
   (( ${#paths[@]} )) || return 1
-  git -C "$checkout_root" status --porcelain=v2 --ignore-submodules=none -- "${paths[@]}" 2>/dev/null \
+  git -C "$checkout_root" --literal-pathspecs status --porcelain=v2 --ignore-submodules=none -- "${paths[@]}" 2>/dev/null \
     | grep -qE '^[12] .. S(.M.|..U) '
 }
 
@@ -635,6 +637,9 @@ cargo_timeout_seconds() {
   printf '%s' "$(( 10#$t ))"
 }
 cargo_timeout=$(cargo_timeout_seconds)
+# The watchdog needs ps to prove whom it serves (see serving).
+command -v ps >/dev/null 2>&1 || cargo_timeout=0
+wrapper_pid=$$
 cargo_kill_grace=10
 timer_dir=""
 if (( cargo_timeout > 0 )); then
@@ -654,23 +659,61 @@ process_tree() {
   done
 }
 
-# Once Cargo outlives the limit: TERM its whole tree, KILL survivors after the
-# grace, and report through $timer_dir/state.
-cargo_watchdog() {  # $1=Cargo's PID
-  local cargo_pid="$1" self=$BASHPID ticks=0 pids=() late=()
+# True while Cargo is still the watchdog's ($1's) parent and the wrapper Cargo's.
+# Parentage cannot be faked by a reused PID: once either exits, its children are
+# reparented.
+serving() {
+  local pid ppid own=0 run=0
+  while read -r pid ppid; do
+    [[ "$pid" == "$1" && "$ppid" == "$cargo_pid" ]] && own=1
+    [[ "$pid" == "$cargo_pid" && "$ppid" == "$wrapper_pid" ]] && run=1
+  done < <(ps -o pid= -o ppid= -p "$1" -p "$cargo_pid" 2>/dev/null)
+  (( own && run ))
+}
+
+# Prints the PIDs of this run's processes, never the watchdog ($1). With /proc,
+# membership is the run marker Cargo's descendants inherit: it survives
+# reparenting and a reused PID never carries it. The process tree adds children
+# that dropped their environment, but only while Cargo provably still runs.
+run_members() {
+  {
+    if [[ -r /proc/self/environ ]]; then
+      grep -lzxF -- "CLAUDIUS_CARGO_RUN=$timer_dir" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3
+    fi
+    if [[ "$(ps -o ppid= -p "$1" 2>/dev/null)" =~ ^\ *"$cargo_pid"$ ]]; then
+      process_tree "$cargo_pid" "$1"
+    fi
+  } | sort -u
+}
+
+# Exits with the run it serves. Past the limit: TERM each process of the run as
+# it appears, KILL survivors after the grace, repeating scans until one is empty
+# (a fork lands in the next scan), and report through $timer_dir/state.
+cargo_watchdog() {
+  local self=$BASHPID ticks=0 pid pids=() fresh=()
+  local -A termed=()
   while (( ticks++ < cargo_timeout )); do
     sleep 1
-    kill -0 "$cargo_pid" 2>/dev/null || return 0
+    # The wrapper deletes $timer_dir itself unless it was SIGKILLed.
+    serving "$self" || { rm -rf -- "$timer_dir"; return 0; }
   done
   printf 'stopping\n' > "$timer_dir/state"
-  mapfile -t pids < <(process_tree "$cargo_pid" "$self")
-  kill -TERM "${pids[@]}" 2>/dev/null
   for (( ticks = 0; ticks < cargo_kill_grace * 5; ticks++ )); do
-    kill -0 "${pids[@]}" 2>/dev/null || break
+    mapfile -t pids < <(run_members "$self")
+    (( ${#pids[@]} )) || break
+    fresh=()
+    for pid in "${pids[@]}"; do
+      [[ -n "${termed[$pid]:-}" ]] || { termed[$pid]=1; fresh+=("$pid"); }
+    done
+    (( ${#fresh[@]} )) && kill -TERM "${fresh[@]}" 2>/dev/null
     sleep 0.2
   done
-  mapfile -t late < <(process_tree "$cargo_pid" "$self")
-  kill -KILL "${pids[@]}" "${late[@]}" 2>/dev/null
+  for (( ticks = 0; ticks < 50; ticks++ )); do
+    mapfile -t pids < <(run_members "$self")
+    (( ${#pids[@]} )) || break
+    kill -KILL "${pids[@]}" 2>/dev/null
+    sleep 0.1
+  done
   printf 'stopped\n' > "$timer_dir/state"
 }
 
@@ -680,7 +723,7 @@ finish_timed_run() {
   local state="" i
   [[ -n "$timer_dir" ]] || return 0
   if [[ -e "$timer_dir/state" ]]; then
-    for (( i = 0; i < (cargo_kill_grace + 5) * 10; i++ )); do
+    for (( i = 0; i < (cargo_kill_grace + 10) * 10; i++ )); do
       { read -r state < "$timer_dir/state"; } 2>/dev/null
       [[ "$state" == stopped ]] && break
       sleep 0.1
@@ -693,7 +736,8 @@ finish_timed_run() {
 }
 
 # Caller signals arrive after Cargo exits (bash defers traps for a foreground
-# child), so the slot is held until then. Only SIGKILL can leave $timer_dir.
+# child), so the slot is held until then. Only a SIGKILL to the whole group can
+# leave $timer_dir.
 on_signal() {  # $1=exit status
   [[ -z "$timer_dir" ]] || rm -rf -- "$timer_dir"
   exit "$1"
@@ -703,9 +747,13 @@ run_cargo() (
   exec 9>&-
   if [[ -n "$build_slot_fd" ]]; then exec {build_slot_fd}>&-; fi
   if [[ -n "$log_fd" ]]; then exec >&"$log_fd" 2>&1 {log_fd}>&-; fi
-  # This subshell becomes Cargo; the watchdog keeps no caller stdio open.
+  # This subshell becomes Cargo; the watchdog keeps no caller stdio open and,
+  # started before the marker is set, does not carry it.
   cargo_pid=$BASHPID
-  if (( cargo_timeout > 0 )); then cargo_watchdog "$cargo_pid" </dev/null >/dev/null 2>&1 & fi
+  if (( cargo_timeout > 0 )); then
+    cargo_watchdog </dev/null >/dev/null 2>&1 &
+    export CLAUDIUS_CARGO_RUN="$timer_dir"
+  fi
   exec cargo "$@"
 )
 

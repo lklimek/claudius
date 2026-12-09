@@ -109,7 +109,7 @@ Install these to enable the cargo cache wrapper and its preferred safety paths:
 sudo apt-get install -y coreutils findutils util-linux procps
 ```
 
-`sha256sum`, `timeout`, and `mktemp` come from `coreutils`; `find` from `findutils`; `flock` from `util-linux`; and `ps` from `procps`. The cargo cache wrapper uses all of them; it falls back to plain Cargo when cache helpers are unavailable, except that target-directory isolation fails closed when it cannot be established safely. Without `mktemp`, Cargo runs have no time limit; without `ps`, the time limit stops Cargo but not its child processes.
+`sha256sum`, `timeout`, and `mktemp` come from `coreutils`; `find` from `findutils`; `flock` from `util-linux`; and `ps` from `procps`. The cargo cache wrapper uses all of them; it falls back to plain Cargo when cache helpers are unavailable, except that target-directory isolation fails closed when it cannot be established safely. Without `mktemp` or `ps`, Cargo runs have no time limit.
 
 #### Caller lookup
 

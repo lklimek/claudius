@@ -33,5 +33,5 @@ Knobs: `CLAUDIUS_TARGET_PREFIX` places the path-hashed dirs under a chosen root 
 Caveats:
 
 1. Derived dirs accumulate PERMANENTLY with no automatic GC (deleting build dirs is destructive) — periodic manual pruning is the coordinator's/user's job.
-2. The key cannot see inside submodules: while one has local changes, runs are unrecorded. Gitignored build inputs and files outside the checkout are not keyed at all.
-3. SIGKILL to the wrapper process alone (not its process group) frees its build slot while Cargo keeps running outside the cap until it exits or the run timer stops it.
+2. The key cannot see inside submodules: while one has local changes, runs are unrecorded. Gitignored build inputs and files outside the checkout other than Cargo configs are not keyed.
+3. SIGKILL to the wrapper process alone (not its process group) frees its build slot while Cargo keeps running outside the cap, with no time limit, until it exits. Without `/proc` (e.g. macOS) the timer reaches only processes still below Cargo.
