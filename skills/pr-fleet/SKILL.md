@@ -35,7 +35,7 @@ Fix `blocking` findings and introduced MEDIUM+ defects locally (`severity` § 5)
 
 ## Round close
 
-A round closes only with the CI result on the pushed head. Then recount review rounds (`delegate` § Review-Round Escalation). Red CI is a finding of that round; pending required checks are not green; skipped checks count as absent and block nothing.
+A round closes only with the CI result on the pushed head. Red CI is a finding of that round; pending required checks are not green; skipped checks count as absent and block nothing. On close, recount review rounds (`delegate` § Review-Round Escalation).
 
 ## Base updates
 
@@ -43,7 +43,7 @@ Push to take in the base only when the PR conflicts with it or CI is red because
 
 ## Merge question
 
-After the third bot round and completion of required internal reviews, ask the maintainer once: merge now or one more round. List the open items with their merge class (`severity` § 5) and a recommendation — merge and decline the rest, or one more round because of a named blocker.
+After the third bot round (a push with its bot reviews and CI; not a review round) and completion of required internal reviews, ask the maintainer once: merge now or one more round. List the open items with their merge class (`severity` § 5) and a recommendation — merge and decline the rest, or one more round because of a named blocker.
 
 ## Maintainer-only actions
 

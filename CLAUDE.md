@@ -12,7 +12,7 @@ Guidance for Claude Code working in this repository.
 .claude-plugin/
   plugin.json       # Plugin manifest (only `name` required; skills/ auto-discovered)
 skills/             # Skill definitions (directories with SKILL.md + optional resources)
-agents/             # Thin identities: personality, tools, model fallback, role-skill loading
+agents/             # Thin identities: personality, tools, model and effort fallbacks, role-skill loading
 scripts/            # Helper scripts used by skills (Python + shell)
 schemas/            # JSON Schema definitions for shared data formats
 ```

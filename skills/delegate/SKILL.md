@@ -5,7 +5,7 @@ description: "This skill should be used before delegating work to an agent (one 
 
 # Delegate
 
-Load before the first native worker dispatch of a session; re-read after compaction. Use the host's available tools (`spawn_agent`/native messaging in Codex, `Agent` workers in Claude). Supply skill paths explicitly. Named identities (Claude `claudius:<identity>` agent types) add personality, a least-privilege tool list (the coordinator is unrestricted), preloaded skills, and a model fallback, but no working logic; in Claude prefer the matching identity over a generic worker. Other hosts use generic workers with the same skills.
+Load before the first native worker dispatch of a session; re-read after compaction. Use the host's available tools (`spawn_agent`/native messaging in Codex, `Agent` workers in Claude). Supply skill paths explicitly. Named identities (Claude `claudius:<identity>` agent types) add personality, a least-privilege tool list (the coordinator is unrestricted), preloaded skills, and model and effort fallbacks, but no working logic; in Claude prefer the matching identity over a generic worker. Other hosts use generic workers with the same skills.
 
 Resolve relative links from the loaded skill file. If the host does not substitute `${CLAUDE_PLUGIN_ROOT}` or `${CLAUDE_SKILL_DIR}`, replace them with the verified installation paths before running a command. Never assume they are shell environment variables.
 
@@ -35,13 +35,13 @@ Before sizing or dispatching workers, apply [git-and-github](../git-and-github/S
 
 | ID | Tasks | Claude | Codex ([Routing](references/external-codex-dispatch.md#routing)) | Gemini |
 |---|---|---|---|---|
-| S | Every review pass; security (crypto, auth/key handling, network/transport, deserialization, untrusted input, dependency audits and security-relevant updates, large or opaque diffs); consensus; funds/wallet; concurrency; architecture and planning; requirements/path analysis; substantive or risky implementation; unreproduced bugs; cross-cutting doctrine | `opus` `high`; `xhigh` for long-running (>30 min) hard coding or review | Astra `high`; code outside Routing's Astra list starts on Sol | Neon `high`, reviews |
-| I | Well-specified few-file changes, bug fixes with a clear repro, tests, refactors, non-security dependency bumps, lint fixes | `sonnet` `high`; `medium` when fully specified | Sol `high` | — |
-| R | Docs, translation and localisation (normative text included), PR/issue text, TODO grooming, research and reading summaries, CI-log triage, thread summaries, conflict-free base merges, CI watch | `sonnet` `medium` | Sol `medium` | — |
-| M | File location, field extraction, small known edits, lookups, searches | `haiku` `medium`; `low` only for single-shot lookups | Luna `medium` | — |
+| S | Every code review pass; security (crypto, auth/key handling, network/transport, deserialization, untrusted input, dependency audits, every dependency bump until `review-dependency` clears it, large or opaque diffs); consensus; funds/wallet; concurrency; architecture and planning; requirements/path analysis; substantive or risky implementation; unreproduced bugs; cross-cutting doctrine | `opus` `high`; `xhigh` when expected to exceed 30 min (multi-hour fix loop, whole-PR review over 2000 lines) | Astra `high`; code outside Routing's Astra list: Sol `xhigh` | Neon `high`, reviews |
+| I | Well-specified few-file changes, bug fixes with a clear repro, tests, refactors, dependency bumps `review-dependency` classified as non-security, lint fixes | `sonnet` `high`; `medium` when the brief names the exact files and expected change | Sol `high` | — |
+| R | Docs and documentation review passes, translation and localisation (normative text included), PR/issue text, TODO grooming, research and reading summaries, CI-log triage, thread summaries, conflict-free base merges, CI watch | `sonnet` `medium` | Sol `medium` | — |
+| M | File location, field extraction, small known edits, lookups, searches | `haiku` `medium`; `low` only for a single known-path read or one-field answer | Luna `medium` | — |
 
-1. **Explicit model and effort**: every Agent and Codex dispatch sets both: the Agent tool's `model` alias and `effort` parameters (Claude Code ≥ 2.1.292), Codex `--model` and `--effort` or the native equivalents; Gemini effort is part of the model ID. An omitted effort can fall to defaults below the table: Opus `medium`, Codex Sol and Astra `low`.
-2. **Going up needs a reason**: a dispatch above the task's tier, or above the identity's fallback, carries a one-line reason in the dispatch message or tracking entry naming the tier-S category. Uncertain adequacy counts only for security, consensus- or funds-critical reasoning, cross-cutting design or doctrine, concurrency, or an unreproduced bug; document size or importance never does. Going down needs no reason.
+1. **Explicit model and effort**: every Agent and Codex dispatch sets both: the Agent tool's `model` alias and `effort` parameters (Claude Code ≥ 2.1.292; ≥ 2.1.329 for named teammates), Codex `--model` and `--effort` or the native equivalents; Gemini effort is part of the model ID. An omitted effort can fall to defaults below the table: Opus `medium`, Codex Sol and Astra `low`.
+2. **Reasons**: a dispatch above the task's tier, or above the identity's fallback, carries a one-line reason in the dispatch message or tracking entry: `escalation: <N> review rounds`, or uncertain adequacy limited to security, consensus- or funds-critical reasoning, cross-cutting design or doctrine, concurrency, or an unreproduced bug. Document size or importance never counts. Below an identity's fallback but within the task's tier needs no reason; never dispatch below the task's tier without one.
 3. **Fidelity-critical translation**: tier R translates; a tier-S pass reviews the result.
 4. **Explore**: the built-in `Explore` agent runs on Opus unless the call sets a model; tier-M searches pass `model: haiku`.
 5. **Effort override**: a user-set `CLAUDE_CODE_EFFORT_LEVEL` overrides every per-agent effort; claudius never sets it.
@@ -50,8 +50,8 @@ Identity fallbacks: `opus` `high` for Claudius, Bilby, Nagatha, Diziet, Adams, S
 
 ### Review-Round Escalation
 
-1. **Trigger**: a task on a PR with more than 5 review rounds goes up one tier: M→R, R→I, I→S; S stays S at `xhigh` (Claude `opus`, Codex Astra). Reason line: `escalation: <N> review rounds`.
-2. **Review round**: one distinct `commit_id` among the PR's submitted reviews (GitHub Reviews API) by anyone but the PR author that are `CHANGES_REQUESTED`, or `COMMENTED` with a non-blank body or at least one inline comment. Several such reviews on one head count once. `APPROVED`, `DISMISSED` and `PENDING` reviews, conversation-tab comments and local pre-push reviews never count.
+1. **Trigger**: a task on a PR with more than 5 review rounds goes up one tier: M→R, R→I, I→S; S stays S at `xhigh` (Claude `opus`). Codex: code escalated to or within S goes to Astra `high`, work already on Astra to `xhigh`; other steps follow the target tier's column. Reason line: `escalation: <N> review rounds`.
+2. **Review round**: one distinct `commit_id` among the PR's submitted reviews (GitHub Reviews API) by anyone but the PR author that are `CHANGES_REQUESTED`, or `COMMENTED` with a non-blank body or at least one inline comment that is not a thread reply. Several such reviews on one head count once. `APPROVED`, `DISMISSED` and `PENDING` reviews, reply-only reviews, conversation-tab comments and local pre-push reviews never count.
 3. **Count** read-only: `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/review_rounds.py <owner/repo> <pr>` prints `review_rounds: <N> @ <head sha>`.
 4. **Record** that line in the PR's tracking entry (§ Tracking). Recount at each round close (`pr-fleet` § Round close) and before every dispatch for that PR.
 
@@ -75,7 +75,7 @@ Supply the packet alongside the required brief and context digest:
 - Related tests, documented validation commands, and any existing reproduction evidence.
 - Open questions; separate verified observations from hypotheses. Prefer paths and short excerpts over whole files or raw search output.
 
-Treat candidate files as starting points, not implementation boundaries. Leave diagnosis and solution design to the strong worker; require it to verify key evidence against live files and expand discovery as needed. Assess savings by total task cost, including discovery, handoff, repeated searches, and rework.
+Treat candidate files as starting points, not implementation boundaries. Leave diagnosis and solution design to the tier-I or tier-S worker; require it to verify key evidence against live files and expand discovery as needed. Assess savings by total task cost, including discovery, handoff, repeated searches, and rework.
 
 ## Scaling
 
@@ -140,7 +140,7 @@ Deep Thought gives advice, not verdicts; it is not a worker tier. In Claude, dis
    e. a tier-S task failed at `xhigh`, before parking it.
    Never for routine tasks or tasks that merely feel important.
 2. **Packet**: the coordinator prepares a bounded § Context Preparation packet plus the exact question and the decision it feeds, what was tried and ruled out with evidence, and the constraints.
-3. **Dispatch**: `fable` `high`; `xhigh` only when the user names it. Read-only: no edits, builds, shell or long tasks.
+3. **Dispatch**: `fable` `high`; `xhigh` only when the user names it. Read-only: no edits, builds, shell or long tasks. It messages only the coordinator that asked.
 4. **Answer** once: recommendation, reasoning, confidence, and what would falsify it.
 5. **Use**: verify the answer against live code and evidence before acting; log question, answer and outcome in tracking. One consult per question; a repeat needs new evidence.
 

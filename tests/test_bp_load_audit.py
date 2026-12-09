@@ -60,7 +60,8 @@ FINDING_PRODUCERS = (
 )
 # Review/design roles that must not modify the reviewed code.
 READ_ONLY = ("architect-nagatha", "project-reviewer-adams", "security-engineer-smythe")
-# Advisory roles: read and answer only — no writes, shell, or dispatch.
+# Advisory roles: read and answer only — no writes, shell, or dispatch; SendMessage
+# only to reply to the asking coordinator (`delegate` § Consultant).
 ADVISORY = ("consultant-deep-thought",)
 ADVISORY_FORBIDDEN = {"Write", "Edit", "NotebookEdit", "Bash", "Agent", "Task"}
 # Leaf passes: dispatching peers is the coordinator's job.

@@ -1,6 +1,6 @@
 # Verify-Only Worker Brief
 
-Brief for the strong worker that runs step 3 when the coordinator delegates it. Add the `delegate` § Agent Prompt Requirements (scope, skills, reporting channel); this file adds only what is specific to comment verification.
+Brief for the tier-S worker that runs step 3 when the coordinator delegates it. Add the `delegate` § Agent Prompt Requirements (scope, skills, reporting channel); this file adds only what is specific to comment verification.
 
 ## Constraints
 

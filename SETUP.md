@@ -336,7 +336,7 @@ Copy [`settings.example.json`](settings.example.json) into your project's `.clau
 | `check-pr-comments` | Verify that PR review comments are addressed in code, then reply to or resolve threads; optional triage-compatible report |
 | `architecture` | System boundaries, design trade-offs, dependency evaluation, implementation plans |
 | `coding-best-practices` | Universal rules for TDD, self-review, quality-tool timing, comments, logging and review output, plus the Rust policy (typed errors, cargo wrapper discipline) |
-| `delegate` | Choose whether, how, and at what model tier to delegate work; agent prompt requirements, the single-agent plan/TDD/implement/self-review loop (≤1000 LOC), and durable tracking of delegated work |
+| `delegate` | Choose whether, how, and at what model and effort tier to delegate work; review-round escalation; the read-only Deep Thought consultant; agent prompt requirements, the single-agent plan/TDD/implement/self-review loop (≤1000 LOC), and durable tracking of delegated work |
 | `dependabot-merge` | Bulk-process dependabot PRs -- audit, comment, merge safe ones, rebase failures |
 | `git-and-github` | All git/gh commands, GitHub interactions, the commit-push-PR workflow, and access-denied issues |
 | `grand-admiral` | Multi-agent orchestration -- spawning, isolation, coordination, recovery |
