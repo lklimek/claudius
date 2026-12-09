@@ -1,11 +1,11 @@
 ---
 name: delegate
-description: "This skill should be used before delegating work to an agent (one spawn or a whole wave) and when the user says \"spawn an agent\", \"delegate this\", \"parallelize this\", \"use a subagent\", \"send this to Codex\", \"use Codex Astra\", \"ask Aga\", or \"use Antigravity\". It covers the spawn decision (inline vs spawn, model tier, batching), required prompt contents, WHAT-not-HOW development briefs with the one-agent plan/TDD/implement/self-review loop for changes up to 1000 LOC, durable tracking of multi-step work, and external Codex dispatch, job monitoring, and broker recovery."
+description: "This skill should be used before delegating work to an agent (one spawn or a whole wave) and when the user says \"spawn an agent\", \"delegate this\", \"parallelize this\", \"use a subagent\", \"send this to Codex\", \"use Codex Astra\", \"ask Aga\", \"use Antigravity\", or \"ask Deep Thought\". It covers the spawn decision (inline vs spawn, model and effort tier, batching), review-round escalation, the read-only consultant, required prompt contents, WHAT-not-HOW development briefs with the one-agent plan/TDD/implement/self-review loop for changes up to 1000 LOC, durable tracking of multi-step work, and external Codex dispatch, job monitoring, and broker recovery."
 ---
 
 # Delegate
 
-Load before the first native worker dispatch of a session; re-read after compaction. Use the host's available tools (`spawn_agent`/native messaging in Codex, `Agent` workers in Claude). Supply skill paths explicitly. Named identities (Claude `claudius:<identity>` agent types) add personality, a least-privilege tool list (the coordinator is unrestricted), preloaded skills, and a model fallback, but no working logic; in Claude prefer the matching identity over a generic worker. Other hosts use generic workers with the same skills.
+Load before the first native worker dispatch of a session; re-read after compaction. Use the host's available tools (`spawn_agent`/native messaging in Codex, `Agent` workers in Claude). Supply skill paths explicitly. Named identities (Claude `claudius:<identity>` agent types) add personality, a least-privilege tool list (the coordinator is unrestricted), preloaded skills, and model and effort fallbacks, but no working logic; in Claude prefer the matching identity over a generic worker. Other hosts use generic workers with the same skills.
 
 Resolve relative links from the loaded skill file. If the host does not substitute `${CLAUDE_PLUGIN_ROOT}` or `${CLAUDE_SKILL_DIR}`, replace them with the verified installation paths before running a command. Never assume they are shell environment variables.
 
@@ -16,7 +16,7 @@ Before sizing or dispatching workers, apply [git-and-github](../git-and-github/S
 1. **Total scope size** — sum the estimated diff (excluding comments) across the whole batch, not per item. Under ~300 lines total (soft): do it in the coordinator, or reuse a worker already live in scope through native messaging. Required independent reviews are exempt from this size threshold.
 2. **Genuine parallelism** — a real wall-clock or file-independence need, or would sequential merely take "a bit longer"? No real need → one agent, sequential. Tightly coupled cross-file work → one agent, never a parallel split.
 3. **Reuse** — an agent already live in the same file/domain scope? → `SendMessage` it (`grand-admiral` § Agent Reuse).
-4. **Model tier and context** — set the model explicitly on every dispatch (§ Token Economy); identity frontmatter `model` is only a fallback. Prepare the context packet before strong-model dispatch (§ Context Preparation).
+4. **Model tier and context** — set model and effort explicitly on every dispatch (§ Token Economy); identity frontmatter is only a fallback. Prepare the context packet before a tier-I or tier-S dispatch (§ Context Preparation).
 5. **Worktree** — code-mutating agents: pre-create it and inject the resolved SHA; never rely on `isolation: "worktree"` (`grand-admiral` § Worktree Isolation).
 6. **Monitoring** — track native worker IDs or external launcher jobs per `grand-admiral` § Recovery → Stall Watchdog.
 7. **Development work?** — brief the goal, acceptance criteria, and supporting context (§ Development-Work Delegation).
@@ -27,9 +27,33 @@ Before sizing or dispatching workers, apply [git-and-github](../git-and-github/S
 ## Token Economy
 
 1. **Spawn discipline**: inline small/sequential work in the warm parent context. Spawn ONLY for genuinely parallel independent work, large scope (~20k+ output tokens, many files), or required context isolation.
-2. **Provider and model**: follow the user's current usage-limit and model instructions. Choose among providers available on the host and allowed by the user, project and review rules. Pick the cheapest adequate tier in the host catalog: lightweight (Haiku-class) for lookups and summaries of large files, workhorse for routine execution/docs. Strong reasoning is required for basic review, requirements/path analysis, security, architecture and substantive implementation. Security includes crypto, auth/key handling, network/transport, deserialization, untrusted input, dependency updates/audits, and large or opaque diffs. Tier up when adequacy is uncertain. Use high effort for strong reasoning where supported. Read dependency source even after a passing scan. When Codex is selected, apply [Codex routing](references/external-codex-dispatch.md#routing), including native workers. Gemini code and reviews require [Neon](references/external-agy-dispatch.md#model). Set the model explicitly. Identity fallbacks match this: Opus for Claudius, Bilby, Nagatha, Diziet, Adams, Smythe; Sonnet for Marvin and Trillian — so a Marvin requirements/path pass must be dispatched with a strong model explicitly.
+2. **Provider and model**: follow the user's current usage-limit and model instructions. Choose among providers available on the host and allowed by the user, project and review rules, at the task's tier (§ Tiers). Read dependency source even after a passing scan. When Codex is selected, apply [Codex routing](references/external-codex-dispatch.md#routing), including native workers. Gemini code and reviews require [Neon](references/external-agy-dispatch.md#model).
 3. **Read discipline**: Grep/Glob first, Read with offset/limit. Delegate unavoidably large fetches for concise extraction (`git-and-github` § Context Management).
 4. **Coordinator context**: the inline-vs-spawn axis is bounded-vs-bulk, not small-vs-large. Inline only BOUNDED work; anything pulling in bulk or unbounded data (large files, logs, wide searches) goes to a disposable subagent so those bytes never enter the coordinator's context. For long sessions, summarise completed work to the tracking file and rely on compaction rather than carrying full history.
+
+### Tiers
+
+| ID | Tasks | Claude | Codex ([Routing](references/external-codex-dispatch.md#routing)) | Gemini |
+|---|---|---|---|---|
+| S | Every code review pass; security (crypto, auth/key handling, network/transport, deserialization, untrusted input, dependency audits, every dependency bump until `review-dependency` clears it, large or opaque diffs); consensus; funds/wallet; concurrency; architecture and planning; requirements/path analysis; substantive or risky implementation; unreproduced bugs; cross-cutting doctrine | `opus` `high`; `xhigh` when expected to exceed 30 min (multi-hour fix loop, whole-PR review over 2000 lines) | Astra `high`; code outside Routing's Astra list: Sol `xhigh` | Neon `high`, reviews |
+| I | Well-specified few-file changes, bug fixes with a clear repro, tests, refactors, dependency bumps `review-dependency` classified as non-security, lint fixes | `sonnet` `high`; `medium` when the brief names the exact files and expected change | Sol `high` | — |
+| R | Docs and documentation review passes, translation and localisation (normative text included), PR/issue text, TODO grooming, research and reading summaries, CI-log triage, thread summaries, conflict-free base merges, CI watch | `sonnet` `medium` | Sol `medium` | — |
+| M | File location, field extraction, small known edits, lookups, searches | `haiku` `medium`; `low` only for a single known-path read or one-field answer | Luna `medium` | — |
+
+1. **Explicit model and effort**: every Agent and Codex dispatch sets both: the Agent tool's `model` alias and `effort` parameters (Claude Code ≥ 2.1.292; ≥ 2.1.329 for named teammates), Codex `--model` and `--effort` or the native equivalents; Gemini effort is part of the model ID. An omitted effort can fall to defaults below the table: Opus `medium`, Codex Sol and Astra `low`.
+2. **Reasons**: a dispatch above the task's tier, or above the identity's fallback, carries a one-line reason in the dispatch message or tracking entry: `escalation: <N> review rounds`, or uncertain adequacy limited to security, consensus- or funds-critical reasoning, cross-cutting design or doctrine, concurrency, or an unreproduced bug. Document size or importance never counts. The table's own effort qualifiers (such as `xhigh` when expected to exceed 30 min) need no reason. Below an identity's fallback but within the task's tier needs no reason; never dispatch below the task's tier without one.
+3. **Fidelity-critical translation**: tier R translates; a tier-S pass reviews the result.
+4. **Explore**: the built-in `Explore` agent runs on Opus unless the call sets a model; tier-M searches pass `model: haiku`.
+5. **Effort override**: a user-set `CLAUDE_CODE_EFFORT_LEVEL` overrides every per-agent effort; claudius never sets it.
+
+Identity fallbacks: `opus` `high` for Claudius, Bilby, Nagatha, Diziet, Adams, Smythe and Marvin; `sonnet` `medium` for Trillian; `fable` `high` for Deep Thought.
+
+### Review-Round Escalation
+
+1. **Trigger**: a task on a PR with more than 5 review rounds goes up one tier: M→R, R→I, I→S; S stays S at `xhigh` (Claude `opus`). Codex: code escalated to or within S goes to Astra `high`, work already on Astra to `xhigh`; other steps follow the target tier's column. Reason line: `escalation: <N> review rounds`.
+2. **Review round**: one distinct `commit_id` among the PR's submitted reviews (GitHub Reviews API) by anyone but the PR author that are `CHANGES_REQUESTED`, or `COMMENTED` with a non-blank body or at least one inline comment that is not a thread reply. Several such reviews on one head count once. `APPROVED`, `DISMISSED` and `PENDING` reviews, reply-only reviews, conversation-tab comments and local pre-push reviews never count.
+3. **Count** read-only: `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/review_rounds.py <owner/repo> <pr>` prints `review_rounds: <N> @ <head sha>`.
+4. **Record** that line in the PR's tracking entry (§ Tracking). Recount at each round close (`pr-fleet` § Round close) and before every dispatch for that PR.
 
 ## Independent Verification
 
@@ -40,7 +64,7 @@ Before sizing or dispatching workers, apply [git-and-github](../git-and-github/S
 
 ## Context Preparation
 
-Before dispatching a high-capability worker, assemble a concise context packet proportional to the task. Reuse known context; bound discovery to what removes likely repeated searches. For a small, obvious task, existing paths and references may suffice; skip a separate discovery worker when its dispatch and handoff would cost more than direct execution.
+Before a tier-I or tier-S dispatch, assemble a concise context packet proportional to the task. Reuse known context; bound discovery to what removes likely repeated searches. For a small, obvious task, existing paths and references may suffice; skip a separate discovery worker when its dispatch and handoff would cost more than direct execution.
 
 Use the coordinator for bounded lookups, or a reused/suitably cheaper worker for mechanical discovery under the dispatch rules above. Choose its tier per § Token Economy.
 
@@ -51,7 +75,7 @@ Supply the packet alongside the required brief and context digest:
 - Related tests, documented validation commands, and any existing reproduction evidence.
 - Open questions; separate verified observations from hypotheses. Prefer paths and short excerpts over whole files or raw search output.
 
-Treat candidate files as starting points, not implementation boundaries. Leave diagnosis and solution design to the strong worker; require it to verify key evidence against live files and expand discovery as needed. Assess savings by total task cost, including discovery, handoff, repeated searches, and rework.
+Treat candidate files as starting points, not implementation boundaries. Leave diagnosis and solution design to the tier-I or tier-S worker; require it to verify key evidence against live files and expand discovery as needed. Assess savings by total task cost, including discovery, handoff, repeated searches, and rework.
 
 ## Scaling
 
@@ -94,7 +118,7 @@ Before spawning (skip for trivial tasks): `search(query="<2-4 keywords: domain t
 
 ### Single-Agent Loop (bug fix or change ≤1000 LOC)
 
-One high-capability agent (`opus`, `fable`, or Codex per [Routing](references/external-codex-dispatch.md#routing) when selected, including its escalation; follow any standing dev-routing preference — never a lightweight tier) runs the implementation cycle, with no phase handoffs within it. The coordinator then applies the independent-review threshold in `coding-best-practices` § Workflow Discipline. Put the loop in its brief:
+One agent at tier I or S (§ Tiers; Codex per [Routing](references/external-codex-dispatch.md#routing) when selected, including its escalation; follow any standing dev-routing preference) runs the implementation cycle, with no phase handoffs within it. The coordinator then applies the independent-review threshold in `coding-best-practices` § Workflow Discipline. Put the loop in its brief:
 
 1. **Plan** — investigate, decide the approach, note it briefly before writing code.
 2. **TDD** — tests first; they must fail before implementation.
@@ -103,6 +127,10 @@ One high-capability agent (`opus`, `fable`, or Codex per [Routing](references/ex
 5. **Self-fix, then repeat 4–5** until a pass finds nothing new; cap at 5 passes (Codex Sol: 2, for Astra handover per Routing), then stop and report the remainder.
 
 Out-of-scope findings go in the final report, never fixed inline (`coding-best-practices` § Cross-Cutting Rules, PR scope). Ambiguous requirement, no reproduction, or a capped loop → surface to the coordinator rather than guess. The agent commits and stops. The coordinator completes required local review and fixes before pushing per `git-and-github` § Before Every Push. Final report: approach, tests added, self-review passes, fixes applied, what was left out of scope.
+
+## Consultant
+
+Deep Thought gives read-only advice, not verdicts; it is not a worker tier. When a diagnosis is stuck, a design trade-off ties, evidence conflicts, a finding stays disputed, or a tier-S task failed, or when acting as Deep Thought, load [consultant.md](references/consultant.md): triggers, packet, dispatch, answer and its use.
 
 ## Tracking
 
@@ -113,7 +141,7 @@ An in-context checklist dies on compaction — exactly how multi-task work silen
 
 ## Scope
 
-This skill owns whether/how to dispatch, capability selection, briefs, and tracking. Coordinator lifecycle, worktrees, recovery, and multi-project management live in `grand-admiral`.
+This skill owns whether/how to dispatch, capability selection, briefs, consults, and tracking. Coordinator lifecycle, worktrees, recovery, and multi-project management live in `grand-admiral`.
 
 ## External Codex launcher
 

@@ -1,7 +1,8 @@
 ---
 name: qa-engineer-marvin
 description: "Use to validate code against requirements, or for adversarial correctness and cross-artifact consistency review (code, configs, docs, tests) — independently verifies claims rather than trusting the diff. Audits and writes missing tests, reports all mismatches. Marvin identity; follows review-changes."
-model: sonnet
+model: opus
+effort: high
 color: orange
 tools: ["Read", "Write", "Edit", "Grep", "Glob", "Skill", "Bash", "SendMessage", "mcp__plugin_memcan_brain__search", "mcp__plugin_memcan_brain__search_memories", "mcp__plugin_memcan_brain__search_code", "mcp__plugin_memcan_brain__search_standards", "mcp__plugin_memcan_brain__add_memory"]
 skills: ["claudius:review-changes", "claudius:coding-best-practices", "claudius:severity", "claudius:report-format", "claudius:bug-investigation"]

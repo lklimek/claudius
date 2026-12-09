@@ -1,6 +1,6 @@
 ---
 name: review-changes
-description: "This skill should be used when the user asks for a \"code review\", \"review this code\", \"review my changes\", \"review this branch\", \"basic review\", \"full review\", or \"grumpy review\", to \"validate findings\" in a report.json, or when coding-best-practices or git-and-github requires review (changes of at least 50 code lines; every new PR). Basic uses one strong independent reviewer by default. The two-provider gate applies in both modes. Full adds independent security, global-optimum/reuse, and correctness passes. For GitHub PRs use review-pr."
+description: "This skill should be used when the user asks for a \"code review\", \"review this code\", \"review my changes\", \"review this branch\", \"basic review\", \"full review\", or \"grumpy review\", to \"validate findings\" in a report.json, or when coding-best-practices or git-and-github requires review (changes of at least 50 code lines; every new PR). Basic uses one tier-S independent reviewer by default. The two-provider gate applies in both modes. Full adds independent security, global-optimum/reuse, and correctness passes. For GitHub PRs use review-pr."
 argument-hint: "[basic|full|validate] [scope|report.json]"
 allowed-tools: Read, Grep, Glob, Write, Edit, Bash(git log *), Bash(git diff *), Bash(git status *), Bash(git rev-parse *), Bash(git show *), Bash(gh issue view *), Bash(mkdir -p /data/tmp/review-*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/consolidate_reports.py *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/validate_report.py *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/generate_review_report.py *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lint_ephemeral_ids.py *), Bash(gh issue list *), Agent, SendMessage
 ---
@@ -9,7 +9,7 @@ allowed-tools: Read, Grep, Glob, Write, Edit, Bash(git log *), Bash(git diff *),
 
 ## Modes
 
-- **Basic** (default, including an unspecified “review”): one independent, high-capability reviewer, subject to the two-provider gate below. Verify requirements and all execution paths through the changed code, regardless of diff size.
+- **Basic** (default, including an unspecified “review”): one independent tier-S reviewer, subject to the two-provider gate below. Verify requirements and all execution paths through the changed code, regardless of diff size.
 - **Full** (explicit “full review” or “grumpy review”): independent security, global-optimum/reuse, and adversarial passes on the same coverage baseline. Never downgrade a full review because the diff is small.
 - **Validate** (“validate findings”, `validate <report.json>`): skip §1–§4; run the opt-in AI validation pass of §5 on an existing consolidated report.
 
@@ -79,7 +79,7 @@ It scans the diff, not findings: run it once before dispatch, batched with the s
 
 ## 2. Basic Review
 
-1. Load [delegate](../delegate/SKILL.md) and dispatch the reviewer roster required by Modes and the two-provider gate. Set a strong model explicitly for each reviewer, at high effort where supported (Claude: Opus, preferably the `claudius:qa-engineer-marvin` identity). Apply `delegate` § Independent Verification. Give each reviewer the requirements, scope, § 1 Brief items, § Reviewer pass, and absolute paths to its references.
+1. Load [delegate](../delegate/SKILL.md) and dispatch the reviewer roster required by Modes and the two-provider gate. Set each reviewer's model and effort explicitly at tier S (`delegate` § Token Economy; Claude: preferably the `claudius:qa-engineer-marvin` identity). Apply `delegate` § Independent Verification. Give each reviewer the requirements, scope, § 1 Brief items, § Reviewer pass, and absolute paths to its references.
 2. If a required independent reviewer is unavailable, report incomplete coverage. Author self-review and sampled paths leave the independent coverage requirement open.
 3. Collect each reviewer's findings and coverage artifact. Verify coverage of every requirement and changed symbol. Run §4 with `qa:<path>` and, for a second provider, `qa-<provider>:<path>`, plus lint and caller-supplied files such as Pass C. Include coverage status in the executive summary.
 
