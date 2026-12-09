@@ -6,8 +6,8 @@ Usage: git_state.py [PATH ...] [--base REF] [--fetch] [--limit N] [--timeout S]
 PATH defaults to every worktree of the repository containing the current
 directory. Per worktree: branch, HEAD, ahead/behind its upstream and the base
 (default: the remote's default branch), dirty count, an in-progress
-rebase/merge/cherry-pick/revert/bisect, and the live remote head (one
-``git ls-remote`` per repository and remote) compared with HEAD.
+rebase/merge/cherry-pick/revert/bisect or a pick/revert sequence, and the live
+remote head (one ``git ls-remote`` per repository and remote) compared with HEAD.
 
 Read-only: no fetch unless ``--fetch`` (plain ``git fetch <remote>`` for each
 branch's remote and the base's remote, plus an explicit refspec for the base:
@@ -39,6 +39,7 @@ IN_PROGRESS = (  # (git-path, label), first match wins
     ("MERGE_HEAD", "MERGE"),
     ("CHERRY_PICK_HEAD", "CHERRY-PICK"),
     ("REVERT_HEAD", "REVERT"),
+    ("sequencer", "SEQUENCER"),  # multi-commit pick/revert between commits
     ("BISECT_LOG", "BISECT"),
 )
 

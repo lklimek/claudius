@@ -302,3 +302,24 @@ def test_missing_worktree_is_unknown(
     code, out = run(capsys)
     assert "MISSING" in out
     assert code == 1  # its HEAD, dirty state and operations were never inspected
+
+
+def test_multi_pick_between_commits_is_in_progress(repo: dict, capsys) -> None:
+    """After the first conflicting pick is committed, only sequencer/ remains."""
+    work = repo["work"]
+    git(work, "switch", "-qc", "other", "main")
+    first = commit(work, "f.txt", "other\n", "conflicting")
+    second = commit(work, "g.txt", "g\n", "second")
+    git(work, "switch", "-q", "feature")
+    git(work, "cherry-pick", first, second, check=False)
+    (work / "f.txt").write_text("resolved\n", encoding="utf-8")
+    git(work, "add", "f.txt")
+    git(work, "commit", "-q", "--no-edit")
+    _, out = run(capsys, str(work))
+    assert "SEQUENCER in progress" in out
+
+
+def test_bisect_in_progress(repo: dict, capsys) -> None:
+    git(repo["work"], "bisect", "start")
+    _, out = run(capsys, str(repo["work"]))
+    assert "BISECT in progress" in out

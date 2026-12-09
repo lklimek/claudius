@@ -584,3 +584,20 @@ def test_printed_commands_survive_the_shell(repo: dict, capsys) -> None:
     )  # fmt: skip
     assert p.returncode == 0, p.stdout + p.stderr
     assert "patch: CHANGED a.txt" in p.stdout
+
+
+def test_refuses_mid_sequence_cherry_pick(repo: dict, capsys) -> None:
+    work = repo["work"]
+    git(work, "switch", "-qc", "other", "origin/main")
+    first = commit(work, "a.txt", LINES.replace("line2\n", "other2\n"), "conflicting")
+    second = commit(work, "g.txt", "g\n", "second")
+    git(work, "switch", "-q", "feature")
+    git(work, "cherry-pick", first, second, check=False)
+    (work / "a.txt").write_text("resolved\n", encoding="utf-8")
+    git(work, "add", "a.txt")
+    git(work, "commit", "-q", "--no-edit")
+    move_base(repo)
+    old = head(repo)
+    code, out = run(capsys, repo, "origin/main")
+    assert code == br.EXIT_REFUSED and "in progress" in out
+    assert head(repo) == old
