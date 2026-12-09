@@ -144,7 +144,9 @@ def default_branch(cwd: str, remote: str, timeout: float) -> str:
         raise Stop(EXIT_REFUSED, f"remote default branch unknown ({exc})") from None
     m = re.search(r"^ref: refs/heads/(\S+)\tHEAD$", out, re.M)
     if not m:
-        raise Stop(EXIT_REFUSED, "remote default branch unknown; pass --base or --pr")
+        raise Stop(
+            EXIT_REFUSED, f"remote default branch unknown: {remote} has no HEAD symref"
+        )
     return m.group(1)
 
 

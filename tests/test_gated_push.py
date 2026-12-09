@@ -348,3 +348,10 @@ def test_pr_with_non_github_remote_is_refused(repo: dict, capsys) -> None:
 def test_expect_head_must_be_a_sha(repo: dict, capsys, ref: str) -> None:
     code, out = run(capsys, repo, "--expect-head", ref, "--dry-run")
     assert code == gp.EXIT_REFUSED and "SHA" in out
+
+
+def test_missing_remote_head_symref_names_the_cause(repo: dict, capsys) -> None:
+    git(repo["origin"], "symbolic-ref", "HEAD", "refs/heads/nope")
+    code, out = run(capsys, repo, "--base", "main")
+    assert code == gp.EXIT_REFUSED
+    assert "HEAD symref" in out and "--base" not in out
