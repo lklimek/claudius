@@ -181,7 +181,7 @@ def test_missing_file_is_not_found(tmp_path):
 
 
 def test_unreadable_candidate_is_invalid_not_a_crash(tmp_path, monkeypatch, capsys):
-    # e.g. EACCES or a vanished file while find_report stats candidates
+    # e.g. EACCES while find_report stats candidates
     monkeypatch.syspath_prepend(str(SCRIPT.parent))
     import report_digest
 
