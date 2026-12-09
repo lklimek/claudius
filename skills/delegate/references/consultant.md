@@ -12,4 +12,4 @@ In Claude, dispatch `claudius:consultant-deep-thought`; other hosts use a read-o
 2. **Packet**: the coordinator prepares a bounded `delegate` § Context Preparation packet plus the exact question and the decision it feeds, what was tried and ruled out with evidence, and the constraints.
 3. **Dispatch**: `fable` `high`; `xhigh` only when the user names it. Read-only: no edits, builds, shell or long tasks. It messages only the coordinator that asked.
 4. **Answer** once: recommendation, reasoning, confidence, and what would falsify it.
-5. **Use**: verify the answer against live code and evidence before acting; log question, answer and outcome in tracking. One consult per question; a repeat needs new evidence.
+5. **Use**: verify the answer against live code and evidence before acting; note question, answer and outcome in tracking only if the outcome changes later work, together with that work. One consult per question; a repeat needs new evidence.
