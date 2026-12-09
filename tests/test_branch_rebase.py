@@ -8,6 +8,7 @@ and leaves a conflict recoverable.
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -449,3 +450,137 @@ def test_verify_refuses_other_branch_backup(repo: dict, capsys) -> None:
     git(repo["work"], "update-ref", "refs/backup/other/x", "HEAD~1")
     code, out = run(capsys, repo, "origin/main", "--verify", "refs/backup/other/x")
     assert code == br.EXIT_REFUSED
+
+
+def test_fetch_refreshes_onto_excluded_by_fetch_refspec(repo: dict, capsys) -> None:
+    git(
+        repo["work"],
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/feature:refs/remotes/origin/feature",
+    )
+    commit(repo["origin"], "b.txt", "b\n", "base moved")
+    code, out = run(capsys, repo, "origin/main", "--fetch")
+    assert code == 0 and "nothing to rebase" not in out
+    assert (repo["work"] / "b.txt").exists()
+
+
+def test_verify_with_fetch_checks_the_fresh_base(repo: dict, capsys) -> None:
+    _, backup = conflict_and_continue(repo, "garbage\n")
+    commit(repo["origin"], "c.txt", "c\n", "base moved again")
+    code, out = run(capsys, repo, "origin/main", "--verify", backup, "--fetch")
+    assert code == br.EXIT_UNVERIFIED and "not on" in out
+
+
+def rebase_and_amend(repo: dict, branch: str, edit) -> str:
+    """Backup ``branch``, rebase it onto origin/main, amend via ``edit``."""
+    work = repo["work"]
+    git(work, "update-ref", f"refs/backup/{branch}/x", "HEAD")
+    git(work, "rebase", "-q", "origin/main")
+    edit(work)
+    git(work, "commit", "-qa", "--amend", "--no-edit")
+    return f"refs/backup/{branch}/x"
+
+
+BLOCK = "".join(f"same{i}\n" for i in range(9))
+TWIN = "top\n" + BLOCK + "".join(f"mid{i}\n" for i in range(10)) + BLOCK + "end\n"
+
+
+def edit_twin(which: int) -> str:
+    """TWIN with the middle line of block ``which`` (0 or 1) edited."""
+    head, sep, tail = TWIN.partition("mid0\n")
+    blocks = [head, sep + tail]
+    blocks[which] = blocks[which].replace("same4\n", "EDIT\n", 1)
+    return "".join(blocks)
+
+
+def test_edit_at_another_repeated_block_is_changed(repo: dict, capsys) -> None:
+    move_base(repo, "r.txt", TWIN)
+    work = repo["work"]
+    git(work, "switch", "-qc", "twin", "origin/main")
+    commit(work, "r.txt", edit_twin(0), "edit first block")
+    move_base(repo)
+    backup = rebase_and_amend(
+        repo, "twin", lambda w: (w / "r.txt").write_text(edit_twin(1), encoding="utf-8")
+    )
+    code, out = run(capsys, repo, "origin/main", "--verify", backup)
+    assert "patch: CHANGED r.txt" in out
+
+
+def test_hunk_shifted_by_base_reads_unchanged(repo: dict, capsys) -> None:
+    move_base(repo, "r.txt", TWIN)
+    work = repo["work"]
+    git(work, "switch", "-qc", "twin", "origin/main")
+    commit(work, "r.txt", edit_twin(0), "edit first block")
+    move_base(repo, "r.txt", "new1\nnew2\nnew3\nnew4\n" + TWIN)
+    code, out = run(capsys, repo, "origin/main")
+    assert code == 0 and "patch: unchanged" in out
+
+
+def test_textconv_does_not_hide_a_changed_patch(repo: dict, capsys) -> None:
+    work = repo["work"]
+    git(work, "config", "diff.lossy.textconv", "cut -c1")
+    info = Path(git(work, "rev-parse", "--absolute-git-dir")) / "info"
+    info.mkdir(exist_ok=True)
+    (info / "attributes").write_text("*.dat diff=lossy\n", encoding="utf-8")
+    commit(work, "x.dat", "aaa\n", "dat")
+    move_base(repo)
+    backup = rebase_and_amend(
+        repo, "feature", lambda w: (w / "x.dat").write_text("abb\n", encoding="utf-8")
+    )
+    code, out = run(capsys, repo, "origin/main", "--verify", backup)
+    assert "patch: CHANGED x.dat" in out
+
+
+def test_submodule_log_does_not_hide_a_changed_patch(repo: dict, capsys) -> None:
+    work = repo["work"]
+    git(work, "config", "diff.submodule", "log")
+    first, second = git(work, "rev-parse", "HEAD~1"), git(work, "rev-parse", "HEAD")
+    git(work, "update-index", "--add", "--cacheinfo", f"160000,{first},_sub")
+    git(work, "commit", "-qm", "sub")
+    move_base(repo)
+
+    def repoint(w: Path) -> None:
+        git(w, "update-index", "--cacheinfo", f"160000,{second},_sub")
+
+    backup = rebase_and_amend(repo, "feature", repoint)
+    code, out = run(capsys, repo, "origin/main", "--verify", backup)
+    assert "patch: CHANGED _sub" in out
+
+
+def test_printed_commands_survive_the_shell(repo: dict, capsys) -> None:
+    """Paths with spaces and branch names with shell metacharacters."""
+    work = repo["work"]
+    git(work, "branch", "-q", "-m", "x;y$z")
+    git(work, "switch", "-qc", "parking")
+    wt = repo["tmp"] / "wt dir"
+    git(work, "worktree", "add", "-q", str(wt), "x;y$z")
+    repo = {**repo, "work": wt}
+    old = head(repo)
+    move_base(repo, "a.txt", LINES.replace("line2\n", "base2\n"))
+    code, out = run_cli(repo, "origin/main")
+    assert code == br.EXIT_CONFLICT
+    lines = {
+        ln.split(":", 1)[0]: ln.split(":", 1)[1] for ln in out.splitlines() if ":" in ln
+    }
+    assert shlex.quote(str(wt)) in lines["continue"]
+    abort = lines["abort"].split("  (")[0]
+    subprocess.run(
+        ["bash", "-c", abort], check=True, env={**os.environ, **GIT_ISOLATION}
+    )
+    assert head(repo) == old
+    code, out = run_cli(repo, "origin/main")
+    assert code == br.EXIT_CONFLICT
+    (wt / "a.txt").write_text("garbage\n", encoding="utf-8")
+    git(wt, "add", "a.txt")
+    subprocess.run(
+        ["git", "rebase", "--continue"], cwd=wt, check=True, capture_output=True,
+        env={**os.environ, **GIT_ISOLATION, "GIT_EDITOR": "true"},
+    )  # fmt: skip
+    verify = next(ln for ln in out.splitlines() if ln.startswith("verify after"))
+    p = subprocess.run(
+        ["bash", "-c", verify.split(": ", 1)[1]], capture_output=True, text=True,
+        env={**os.environ, **GIT_ISOLATION},
+    )  # fmt: skip
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert "patch: CHANGED a.txt" in p.stdout

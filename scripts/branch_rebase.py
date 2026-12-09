@@ -33,6 +33,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -42,11 +43,12 @@ from typing import Callable, Optional
 from git_state import (
     GitError,
     branch_remote,
+    fetch,
     git,
     in_progress,
     is_ancestor,
     ls_remote,
-    remote_of,
+    tracking_refspec,
     try_git,
 )
 from origin_freshness import git_env
@@ -56,6 +58,10 @@ BASE_BRANCH = re.compile(r"^(main|master|dev|develop|trunk)$|^v\d+(\.\d+)*-dev$"
 RANGE_LINE = re.compile(r"^\s*(\d+|-):\s+(\S+)\s+([=!<>])\s+(\d+|-):\s+(\S+)\s?(.*)$")
 CONTROL = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f]")
 MAX_DETAIL = 8
+DIFF_ARGS = (  # independent of user diff config
+    "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short",
+    "--no-renames", "--binary", "--src-prefix=a/", "--dst-prefix=b/",
+)  # fmt: skip
 STACK_QUERY = (
     "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r)"
     "{pullRequest(number:$n){stack{number}}}}"
@@ -170,11 +176,12 @@ def check_preconditions(args: argparse.Namespace, cwd: str, gh: Gh) -> str:
 
 
 def fetch_onto(cwd: str, onto: str, timeout: float) -> None:
-    remote = remote_of(cwd, onto)
-    if not remote:
+    spec = tracking_refspec(cwd, onto)
+    if not spec:
         raise Refused(f"--fetch needs a remote-tracking ONTO, got {onto}")
+    remote = spec[0]
     try:
-        git(cwd, "fetch", "--quiet", remote, timeout=timeout)
+        fetch(cwd, remote, {spec[1]}, timeout)
     except GitError as exc:
         raise Refused(f"fetch {remote} failed: {exc}") from None
 
@@ -240,9 +247,7 @@ def range_diff(cwd: str, old: str, new: str) -> tuple[dict, list]:
 
 def file_patches(cwd: str, a: str, b: str) -> dict[str, str]:
     """Per-file diff text without blob ids or hunk line numbers."""
-    out = git(
-        cwd, "diff", "--no-color", "--no-ext-diff", "--no-renames", "--binary", a, b
-    )
+    out = git(cwd, "diff", *DIFF_ARGS, a, b)
     files: dict[str, list] = {}
     current = None
     for line in out.splitlines():
@@ -255,6 +260,38 @@ def file_patches(cwd: str, a: str, b: str) -> dict[str, str]:
         else:
             current.append(line)
     return {k.split(" b/", 1)[-1]: "\n".join(v) for k, v in files.items()}
+
+
+def replay_changed(cwd: str, base_point: str, old: str, onto: str, new: str) -> list:
+    """Files where ``new`` differs from the old patch replayed onto ``onto``.
+
+    Catches what position-free patch text cannot: the same edit moved to another
+    occurrence of repeated text. Raises GitError when the replay fails.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(git_env(os.environ), GIT_INDEX_FILE=os.path.join(tmp, "index"))
+
+        def run(*args: str, stdin: bytes = b"") -> bytes:
+            p = subprocess.run(
+                ["git", *args],
+                cwd=cwd,
+                input=stdin,
+                capture_output=True,
+                env=env,
+                check=False,
+            )
+            if p.returncode:
+                err = first_line(p.stderr.decode(errors="replace"))
+                raise GitError(f"replaying the old patch onto ONTO: {err}")
+            return p.stdout
+
+        patch = run("diff", *DIFF_ARGS, base_point, old)
+        run("read-tree", onto)
+        if patch:
+            run("apply", "--cached", "--whitespace=nowarn", stdin=patch)
+        tree = run("write-tree").decode().strip()
+        out = run("diff-tree", "-r", "--name-only", "--no-renames", tree, new)
+    return out.decode(errors="replace").splitlines()
 
 
 def run_test(cwd: str, cmd: str) -> tuple[bool, list]:
@@ -287,10 +324,9 @@ def report_conflict(cwd: str, verify: str) -> None:
         print(f"  U {f}")
     if len(files) > MAX_DETAIL:
         print(f"  ... {len(files) - MAX_DETAIL} more")
-    print(
-        f"continue: resolve, git -C {cwd} add <files>, git -C {cwd} rebase --continue"
-    )
-    print(f"abort:    git -C {cwd} rebase --abort  (restores the old HEAD)")
+    q = shlex.quote(cwd)
+    print(f"continue: resolve, git -C {q} add <files>, git -C {q} rebase --continue")
+    print(f"abort:    git -C {q} rebase --abort  (restores the old HEAD)")
     print(f"verify after --continue: {verify}")
 
 
@@ -335,12 +371,14 @@ def report(cwd: str, onto: str, old_base: Optional[str], old: str, lease: str) -
         counts, details = range_diff(cwd, f"{base_point}..{old}", f"{onto}..{new}")
         before = file_patches(cwd, base_point, old)
         after = file_patches(cwd, onto, new)
+        changed = sorted(
+            f for f in before.keys() | after.keys() if before.get(f) != after.get(f)
+        )
+        if not changed:
+            changed = replay_changed(cwd, base_point, old, onto, new)
     except GitError as exc:
         print(f"UNVERIFIED: {exc}")
         return EXIT_UNVERIFIED
-    changed = sorted(
-        f for f in before.keys() | after.keys() if before.get(f) != after.get(f)
-    )
     print(
         f"range-diff: {counts['=']} identical, {counts['!']} changed, "
         f"{counts['<']} dropped, {counts['>']} added"
@@ -395,9 +433,9 @@ def main(argv: Optional[list] = None, gh: Gh = run_gh) -> int:
                 raise Refused(f"{args.verify} equals HEAD: nothing to verify")
         else:
             branch = check_preconditions(args, cwd, gh)
-            if args.fetch:
-                fetch_onto(cwd, args.onto, args.timeout)
             old = git(cwd, "rev-parse", "HEAD").strip()
+        if args.fetch:
+            fetch_onto(cwd, args.onto, args.timeout)
         onto = resolve(cwd, args.onto)
         old_base = args.old_base and resolve(cwd, args.old_base)
         if old_base and (old_base == old or not is_ancestor(cwd, old_base, old)):
@@ -426,9 +464,9 @@ def main(argv: Optional[list] = None, gh: Gh = run_gh) -> int:
     if p.returncode != 0:
         if in_progress(cwd) == "REBASE":
             print(lease_line(lease))
-            verify = f"python3 {os.path.abspath(__file__)} -C {cwd} {onto}"
-            verify += f" --old-base {old_base}" if old_base else ""
-            report_conflict(cwd, f"{verify} --verify {ref}")
+            verify = ["python3", os.path.abspath(__file__), "-C", cwd, onto]
+            verify += ["--old-base", old_base] if old_base else []
+            report_conflict(cwd, shlex.join([*verify, "--verify", ref]))
             return EXIT_CONFLICT
         print(
             f"FAILED: git rebase: {first_line(p.stderr) or p.returncode}; HEAD {old[:12]}"
