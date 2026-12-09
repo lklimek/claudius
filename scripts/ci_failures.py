@@ -60,7 +60,10 @@ def job_bucket(job: dict) -> str:
         return "fail"
     if conclusion == "cancelled":
         return "cancel"
-    return "skipping" if conclusion == "skipped" else "pass"
+    if conclusion == "success":
+        return "pass"
+    # gh's mapping: neutral skips; stale and anything unknown stay pending.
+    return "skipping" if conclusion in {"skipped", "neutral"} else "pending"
 
 
 def names(rows: list) -> str:
@@ -96,7 +99,8 @@ def pr_checks(a, gh: Runner) -> tuple[Optional[str], Optional[list], list]:
     return header, checks, []
 
 
-def run_checks(a, gh: Runner) -> tuple[str, Optional[list], list]:
+def run_checks(a, gh: Runner) -> tuple[str, Optional[list], list, Optional[str]]:
+    """(header, jobs, problems, workflow bucket); jobs None when unreadable."""
     fields = "headSha,status,conclusion,workflowName,attempt,jobs"
     rc, out, err = gh(["run", "view", str(a.run), "--repo", a.repo, "--json", fields])
     try:
@@ -104,7 +108,7 @@ def run_checks(a, gh: Runner) -> tuple[str, Optional[list], list]:
     except ValueError:
         run = None
     if not isinstance(run, dict):
-        return f"run {a.run}: unknown ({first_line(err)})", None, []
+        return f"run {a.run}: unknown ({first_line(err)})", None, [], None
     workflow = clean(run.get("workflowName") or "")
     header = (
         f'run {a.run} "{workflow}" attempt {run.get("attempt")} '
@@ -121,12 +125,15 @@ def run_checks(a, gh: Runner) -> tuple[str, Optional[list], list]:
         for j in run.get("jobs") or []
     ]
     if not checks:
-        return header, None, ["jobs: none reported"]
-    return header, checks, []
+        return header, None, ["jobs: none reported"], None
+    return header, checks, [], job_bucket(run)
 
 
 def run(a: argparse.Namespace, gh: Runner = run_gh) -> int:
-    header, checks, problems = (run_checks if a.run else pr_checks)(a, gh)
+    if a.run:
+        header, checks, problems, workflow = run_checks(a, gh)
+    else:
+        (header, checks, problems), workflow = pr_checks(a, gh), None
     if checks is None:
         print("\n".join([header, *(f"incomplete: {p}" for p in problems)]))
         return EXIT_INCOMPLETE
@@ -178,9 +185,9 @@ def run(a: argparse.Namespace, gh: Runner = run_gh) -> int:
             f"incomplete: {unavailable} log{'s' if unavailable > 1 else ''} unavailable"
         )
         return EXIT_INCOMPLETE
-    if by["fail"] or by["cancel"]:
+    if by["fail"] or by["cancel"] or workflow in {"fail", "cancel"}:
         return EXIT_FAILED
-    return EXIT_PENDING if by["pending"] else EXIT_GREEN
+    return EXIT_PENDING if by["pending"] or workflow == "pending" else EXIT_GREEN
 
 
 def positive(s: str) -> int:

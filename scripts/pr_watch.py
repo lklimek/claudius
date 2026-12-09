@@ -691,10 +691,14 @@ class Watcher:
             ["pr", "checks", str(n), "--repo", self.a.repo, "--json", "name,bucket"]
         )
         try:
-            lines.append(snapshot_checks(json.loads(out)))
+            checks = json.loads(out)
         except ValueError:
+            checks = None
+        if checks:
+            lines.append(snapshot_checks(checks))
+        else:
             unknown.append("ci")
-            none = "no checks reported" in err
+            none = checks == [] or "no checks reported" in err
             lines.append(
                 "ci: none reported" if none else f"ci: unknown ({first_line(err)})"
             )
@@ -725,6 +729,17 @@ class Watcher:
                 lines.append(
                     text + (f" || feed: {clean(feed)}" if feed != "off" else "")
                 )
+        # Checks follow the live head: a push since the GraphQL read mixes two heads.
+        rc, out, err = self.run(
+            ["pr", "view", str(n), "--repo", self.a.repo, "--json", "headRefOid"]
+            + ["--jq", ".headRefOid"]
+        )
+        if rc != 0 or not re.fullmatch(r"[0-9a-f]{40}", out.strip()):
+            unknown.append("head")
+            lines.append(f"head: unknown ({first_line(err)})")
+        elif out.strip() != head:
+            unknown.append("head")
+            lines.append(f"head: moved to {out.strip()[:7]} during read; rerun")
         if unknown:
             lines.append("unknown: " + ", ".join(unknown))
         return lines, not unknown

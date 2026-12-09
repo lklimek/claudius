@@ -284,3 +284,67 @@ def test_unavailable_log_still_outranks_failure_and_pending(capsys):
         **{"log:11": (1, "", "job 11 is still in progress")},
     )
     assert cf.run(pr_args(), gh) == cf.EXIT_INCOMPLETE
+
+
+def run_view(status, conclusion, *jobs):
+    """A ``gh run view`` answer; jobs are (name, status, conclusion)."""
+    rows = [
+        {"name": n, "status": s, "conclusion": c, "url": LINK.format(run=5, job=i)}
+        for i, (n, s, c) in enumerate(jobs, 11)
+    ]
+    run = {
+        "headSha": HEAD,
+        "status": status,
+        "conclusion": conclusion,
+        "workflowName": "W",
+        "attempt": 1,
+        "jobs": rows,
+    }
+    return FakeGh(run=(0, json.dumps(run), ""))
+
+
+def run_args():
+    return cf.parse_args(["--repo", REPO, "--run", "5"])
+
+
+@pytest.mark.parametrize(
+    "conclusion,bucket",
+    [
+        ("success", "pass"),
+        ("stale", "pending"),
+        ("neutral", "skipping"),
+        ("skipped", "skipping"),
+        ("", "pending"),
+    ],
+)
+def test_job_bucket_passes_only_explicit_success(conclusion, bucket):
+    job = {"status": "completed", "conclusion": conclusion}
+    assert cf.job_bucket(job) == bucket
+
+
+def test_run_mode_stale_job_is_not_green(capsys):
+    gh = run_view("completed", "success", ("t", "completed", "stale"))
+    assert cf.run(run_args(), gh) == cf.EXIT_PENDING
+    assert ": 0 failed, 1 pending, 0 cancelled, 0 passed" in capsys.readouterr().out
+
+
+def test_run_mode_in_progress_workflow_with_green_jobs_is_pending(capsys):
+    gh = run_view("in_progress", "", ("build", "completed", "success"))
+    assert cf.run(run_args(), gh) == cf.EXIT_PENDING
+    out = capsys.readouterr().out
+    assert "in_progress/-: 0 failed, 0 pending, 0 cancelled, 1 passed" in out
+
+
+@pytest.mark.parametrize("conclusion", ["cancelled", "failure"])
+def test_run_mode_failed_workflow_with_green_jobs_is_not_green(capsys, conclusion):
+    gh = run_view("completed", conclusion, ("build", "completed", "success"))
+    assert cf.run(run_args(), gh) == cf.EXIT_FAILED
+    out = capsys.readouterr().out
+    assert f"completed/{conclusion}: 0 failed, 0 pending, 0 cancelled, 1 passed" in out
+
+
+def test_run_mode_workflow_failure_outranks_pending_job(capsys):
+    gh = run_view(
+        "completed", "cancelled", ("a", "completed", "success"), ("b", "queued", "")
+    )
+    assert cf.run(run_args(), gh) == cf.EXIT_FAILED

@@ -61,9 +61,14 @@ CHECKS = [
 ]
 
 
-def fake(pr=None, checks=(0, json.dumps(CHECKS), ""), comments=(0, COMMENTS, "")):
+def fake(
+    pr=None,
+    checks=(0, json.dumps(CHECKS), ""),
+    comments=(0, COMMENTS, ""),
+    head=(0, HEAD + "\n", ""),
+):
     gql = pr if isinstance(pr, list) else (0, json.dumps(pr or snap_pr()), "")
-    return FakeGh(graphql=gql, checks=checks, comments=comments)
+    return FakeGh(graphql=gql, checks=checks, comments=comments, view=head)
 
 
 def watcher(*extra, gh=None):
@@ -142,6 +147,36 @@ def test_snapshot_no_checks_reported_is_unknown():
     assert lines[2] == "ci: none reported"
 
 
+def test_snapshot_empty_check_list_is_unknown():
+    lines, complete = watcher(gh=fake(checks=(0, "[]", ""))).snapshot(1167, no_git)
+    assert not complete
+    assert lines[2] == "ci: none reported"
+    assert lines[-1] == "unknown: ci"
+
+
+def test_snapshot_head_moved_during_read_is_incomplete():
+    gh = fake(head=(0, "f" * 40 + "\n", ""))
+    lines, complete = watcher(gh=gh).snapshot(1167, no_git)
+    assert not complete
+    assert lines[-2] == f"head: moved to {'f' * 7} during read; rerun"
+    assert lines[-1] == "unknown: head"
+
+
+def test_snapshot_head_recheck_failure_is_incomplete():
+    gh = fake(head=(1, "", "HTTP 502: Bad Gateway"))
+    lines, complete = watcher(gh=gh).snapshot(1167, no_git)
+    assert not complete
+    assert lines[-2] == "head: unknown (HTTP 502: Bad Gateway)"
+    assert lines[-1] == "unknown: head"
+
+
+def test_snapshot_head_is_rechecked_after_checks():
+    gh = fake()
+    watcher(gh=gh).snapshot(1167, no_git)
+    kinds = [c[1] for c in gh.calls if c[0] == "pr"]
+    assert kinds == ["checks", "view"]
+
+
 def test_snapshot_failing_checks_nonzero_exit_still_read():
     gh = fake(checks=(8, json.dumps([{"name": "lint", "bucket": "fail"}]), ""))
     lines, complete = watcher(gh=gh).snapshot(1167, no_git)
@@ -184,8 +219,10 @@ def test_snapshot_pull_request_failure():
 
 
 def test_snapshot_stale_hygiene_is_named():
-    pr = snap_pr(headRefOid="aaaaaaa" + "0" * 33)
-    lines, complete = watcher(gh=fake(pr)).snapshot(1167, no_git)
+    sha = "aaaaaaa" + "0" * 33
+    lines, complete = watcher(
+        gh=fake(snap_pr(headRefOid=sha), head=(0, sha, ""))
+    ).snapshot(1167, no_git)
     assert complete and lines[4] == "hygiene: stale (describes beee9f6)"
 
 
