@@ -1,6 +1,6 @@
 # Consultant
 
-Deep Thought gives advice, not verdicts; it is not a worker tier. In Claude, dispatch `claudius:consultant-deep-thought`; other hosts use a read-only worker on their strongest model.
+In Claude, dispatch `claudius:consultant-deep-thought`; other hosts use a read-only worker on their strongest model.
 
 1. **Triggers**: the coordinator consults, on its own or a worker's request, only when:
    a. a diagnosis is stuck: two hypotheses refuted, or no reproduction after `bug-investigation`;

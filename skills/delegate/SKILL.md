@@ -130,7 +130,7 @@ Out-of-scope findings go in the final report, never fixed inline (`coding-best-p
 
 ## Consultant
 
-Deep Thought gives read-only advice, not verdicts; it is not a worker tier. Before consulting it, or when acting as it, load [consultant.md](references/consultant.md): triggers, packet, dispatch, answer and its use.
+Deep Thought gives read-only advice, not verdicts; it is not a worker tier. When a diagnosis is stuck, a design trade-off ties, evidence conflicts, a finding stays disputed, or a tier-S task failed, or when acting as Deep Thought, load [consultant.md](references/consultant.md): triggers, packet, dispatch, answer and its use.
 
 ## Tracking
 
