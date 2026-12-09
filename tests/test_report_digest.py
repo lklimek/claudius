@@ -60,7 +60,14 @@ def report(findings=(), commit=SHA, **summary):
         "executive_summary": {
             "overall_assessment": "Two issues need fixing.",
             "verdict_action": "Request changes",
+            "review_coverage": {
+                "complete": True,
+                "required_reviewers": ["qa"],
+                "minimum_whole_pr_providers": 1,
+                "completed_reviewers": {"qa": {"provider": "claude", "whole_pr": True}},
+            },
         },
+        "agent_stats": [{"agent": "qa", "unique": len(findings), "redundant": 0}],
         "summary_statistics": {
             "total_findings": len(findings),
             "severity_counts": counts,
@@ -300,3 +307,44 @@ def test_bad_top_is_a_usage_error(tmp_path, top):
     path = write(tmp_path / "report.json", report([finding("CODE-001")]))
     code, out, _ = run(path, "--head", SHA, "--top", top)
     assert code == 2 and out == ""
+
+
+@pytest.mark.parametrize(
+    "mutate, message",
+    [
+        (
+            lambda d: d["executive_summary"].pop("review_coverage"),
+            "coverage not recorded",
+        ),
+        (
+            lambda d: d["executive_summary"]["review_coverage"].pop("complete"),
+            "coverage not verified",
+        ),
+        (
+            lambda d: d["executive_summary"]["review_coverage"][
+                "required_reviewers"
+            ].append("security"),
+            "coverage not verified",
+        ),
+    ],
+)
+def test_coverage_must_be_affirmatively_complete(tmp_path, mutate, message):
+    data = report([finding("CODE-001")])
+    mutate(data)
+    path = write(tmp_path / "report.json", data)
+    code, out, _ = run(path, "--head", SHA)
+    assert code == 3
+    assert out.splitlines()[0].startswith("WARNING") and message in out
+
+
+def test_missing_verdict_is_flagged(tmp_path):
+    data = report([finding("CODE-001")])
+    del data["executive_summary"]["verdict_action"]
+    path = write(tmp_path / "report.json", data)
+    code, out, _ = run(path, "--head", SHA)
+    assert code == 3 and "states no verdict" in out
+
+
+def test_help_lists_exit_codes():
+    code, out, _ = run("--help")
+    assert code == 0 and "Exit codes" in out and "3 " in out

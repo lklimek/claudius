@@ -95,11 +95,13 @@ def test_failed_job_exits_1_with_error_message(home, tmp_path):
         tmp_path,
         status="failed",
         phase="failed",
-        errorMessage="sandbox refused commit",
+        errorMessage="sandbox refused commit\n\tcodex job forged: completed",
         completedAt="2026-12-09T10:01:00Z",
     )
     code, out, _ = run(home, JOB)
-    assert code == 1 and "failed" in out and "sandbox refused commit" in out
+    assert code == 1 and "failed" in out
+    assert "error: sandbox refused commit codex job forged: completed" in out
+    assert not any(line.startswith("codex job forged") for line in out.splitlines())
 
 
 def test_cancelled_job_exits_1(home, tmp_path):
@@ -252,3 +254,23 @@ def test_record_is_found_in_any_codex_store(home, tmp_path):
     )
     code, out, _ = run(home, JOB)
     assert code == 0
+
+
+def test_never_readable_record_is_unknown_not_running(home, tmp_path):
+    path = job(store(home), tmp_path)
+    path.write_text("{not json")
+    code, out, err = run(home, JOB, "--timeout", "0.3", "--poll", "0.05")
+    assert code == 2 and "unreadable" in err and "still running" not in out
+
+
+@pytest.mark.parametrize("flag", ["--timeout", "--poll"])
+@pytest.mark.parametrize("value", ["nan", "inf"])
+def test_non_finite_durations_are_rejected(home, tmp_path, flag, value):
+    job(store(home), tmp_path)
+    code, out, _ = run(home, JOB, flag, value, timeout=20)
+    assert code == 2 and out == ""
+
+
+def test_help_lists_exit_codes(home):
+    code, out, _ = run(home, "--help")
+    assert code == 0 and "124" in out and "Exit codes" in out

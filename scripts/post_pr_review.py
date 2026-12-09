@@ -84,6 +84,7 @@ from typing import Any, Callable, Optional
 
 from consolidate_reports import _derive_metadata_repository, regenerate_derived
 from severity_util import (
+    has_complete_review_coverage,
     SEV_LABELS,
     derive_overall,
     derive_severity_int,
@@ -998,51 +999,6 @@ def verify_diff_scope(
     return True
 
 
-def _has_complete_review_coverage(report: dict[str, Any]) -> bool:
-    """Check that consolidated producers support the required coverage."""
-    summary = report.get("executive_summary")
-    coverage = summary.get("review_coverage") if isinstance(summary, dict) else None
-    if not isinstance(coverage, dict) or coverage.get("complete") is not True:
-        return False
-    required = coverage.get("required_reviewers")
-    completed = coverage.get("completed_reviewers")
-    minimum = coverage.get("minimum_whole_pr_providers")
-    agent_stats = report.get("agent_stats")
-    if (
-        not isinstance(required, list)
-        or not required
-        or not isinstance(completed, dict)
-        or type(minimum) is not int
-        or minimum not in (1, 2)
-        or not isinstance(agent_stats, list)
-    ):
-        return False
-
-    consolidated = {
-        row["agent"]
-        for row in agent_stats
-        if isinstance(row, dict) and isinstance(row.get("agent"), str)
-    }
-    providers = set()
-    for reviewer in required:
-        if (
-            not isinstance(reviewer, str)
-            or not reviewer.strip()
-            or reviewer not in consolidated
-        ):
-            return False
-        evidence = completed.get(reviewer)
-        if not isinstance(evidence, dict):
-            return False
-        provider = evidence.get("provider")
-        whole_pr = evidence.get("whole_pr")
-        if provider not in ("claude", "codex", "agy") or not isinstance(whole_pr, bool):
-            return False
-        if whole_pr:
-            providers.add(provider)
-    return len(providers) >= minimum
-
-
 def post_review(
     gh: Any, report: dict[str, Any], options: ReviewOptions, *, dry_run: bool = False
 ) -> PostResult:
@@ -1082,7 +1038,7 @@ def post_review(
     coverage_incomplete = False
     if not options.draft:
         clean = not inline and not off_diff and not threads and not held
-        coverage_incomplete = not _has_complete_review_coverage(report)
+        coverage_incomplete = not has_complete_review_coverage(report)
         event = (
             "APPROVE"
             if clean and reviewed and scope_verified and not coverage_incomplete

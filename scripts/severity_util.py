@@ -589,3 +589,52 @@ def build_merge_class_stats(findings: list[dict[str, Any]]) -> dict[str, int]:
             counts[merge_class] += 1
             classified = True
     return counts if classified else {}
+
+
+def has_complete_review_coverage(report: dict[str, Any]) -> bool:
+    """True only when review_coverage affirmatively proves every required reviewer ran.
+
+    Shared by the publisher (APPROVE gate) and report_digest.py, so both read
+    the same report the same way.
+    """
+    summary = report.get("executive_summary")
+    coverage = summary.get("review_coverage") if isinstance(summary, dict) else None
+    if not isinstance(coverage, dict) or coverage.get("complete") is not True:
+        return False
+    required = coverage.get("required_reviewers")
+    completed = coverage.get("completed_reviewers")
+    minimum = coverage.get("minimum_whole_pr_providers")
+    agent_stats = report.get("agent_stats")
+    if (
+        not isinstance(required, list)
+        or not required
+        or not isinstance(completed, dict)
+        or type(minimum) is not int
+        or minimum not in (1, 2)
+        or not isinstance(agent_stats, list)
+    ):
+        return False
+
+    consolidated = {
+        row["agent"]
+        for row in agent_stats
+        if isinstance(row, dict) and isinstance(row.get("agent"), str)
+    }
+    providers = set()
+    for reviewer in required:
+        if (
+            not isinstance(reviewer, str)
+            or not reviewer.strip()
+            or reviewer not in consolidated
+        ):
+            return False
+        evidence = completed.get(reviewer)
+        if not isinstance(evidence, dict):
+            return False
+        provider = evidence.get("provider")
+        whole_pr = evidence.get("whole_pr")
+        if provider not in ("claude", "codex", "agy") or not isinstance(whole_pr, bool):
+            return False
+        if whole_pr:
+            providers.add(provider)
+    return len(providers) >= minimum

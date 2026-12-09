@@ -12,7 +12,7 @@ died.
 Exit codes:
     0    completed
     1    failed or cancelled
-    2    job not found, ambiguous, unreadable status, or usage error
+    2    job not found, ambiguous, record never readable, unknown status, or usage error
     3    record says running/queued but its process is dead (or the pid was reused)
     124  timeout; the job is still running
 """
@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import math
 import re
 import sys
 import time
@@ -110,7 +111,8 @@ def output(record: dict, path: Path, count: int) -> list[str]:
     result = record.get("result") if isinstance(record.get("result"), dict) else {}
     raw = result.get("rawOutput") or record.get("rendered")
     error = record.get("errorMessage")
-    lines = [f"error: {CONTROL_RE.sub('', str(error))[:LINE_WIDTH]}"] if error else []
+    flat = " ".join(CONTROL_RE.sub("", str(error)).split())[:LINE_WIDTH]
+    lines = [f"error: {flat}"] if error else []
     if raw:
         return lines + tail(
             str(raw), count, "result", f"python3 {MONITOR} --dump-job {path.stem}"
@@ -126,14 +128,14 @@ def safe_token(value) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Wait for a codex-companion job to finish."
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("job_id")
     parser.add_argument(
         "--timeout",
         type=float,
-        default=540,
-        help="seconds (default 540, under the Bash tool cap)",
+        default=110,
+        help="seconds (default 110, under the Bash tool's default 120 s timeout)",
     )
     parser.add_argument(
         "--poll", type=float, default=5, help="seconds between checks (default 5)"
@@ -144,8 +146,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not watchdog.SAFE_FIELD.fullmatch(args.job_id) or args.job_id in {".", ".."}:
         parser.error(f"unsafe job id {args.job_id!r}")
-    if args.timeout < 0 or args.poll <= 0 or args.tail < 1:
-        parser.error("--timeout must be >= 0, --poll > 0, --tail >= 1")
+    if not (
+        math.isfinite(args.timeout)
+        and math.isfinite(args.poll)
+        and args.timeout >= 0
+        and args.poll > 0
+        and args.tail >= 1
+    ):
+        parser.error("--timeout must be finite >= 0, --poll finite > 0, --tail >= 1")
 
     try:
         path = find_job(args.job_id)
@@ -191,13 +199,16 @@ def main(argv: list[str] | None = None) -> int:
                 print("\n".join(output(record, path, args.tail)))
                 return 3
         if time.monotonic() >= deadline:
-            state = (
-                f"{head}" if record else f"codex job {args.job_id}: record unreadable"
-            )
+            if record is None:
+                print(
+                    f"codex_wait: {path} stayed unreadable for {args.timeout:g}s; state unknown",
+                    file=sys.stderr,
+                )
+                return 2
             print(
-                f"{state}: still running after the {args.timeout:g}s wait; job age {duration(record or {})}"
+                f"{head}: still running after the {args.timeout:g}s wait; job age {duration(record)}"
             )
-            print("\n".join(output(record or {}, path, args.tail)))
+            print("\n".join(output(record, path, args.tail)))
             return 124
         time.sleep(min(args.poll, max(0.0, deadline - time.monotonic())))
 

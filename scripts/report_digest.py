@@ -8,11 +8,12 @@ DIR selects the newest report.json beneath it. The reviewed commit is compared
 with --head (resolved in REPO), else with REPO's HEAD; REPO defaults to cwd.
 
 Exit codes:
-    0  Digest printed; report valid, coverage not reported incomplete, commit matches HEAD
+    0  Digest printed; report valid and current: coverage proven complete, verdict
+       stated, commit matches HEAD (findings may still block the merge)
     1  Report invalid or unreadable (bad JSON, schema errors); no digest printed
     2  Report not found, unresolvable --head, or usage error
-    3  Digest printed with WARNING lines first: stale or unknown commit,
-       incomplete coverage, or summary counts disagreeing with the findings
+    3  Digest printed with WARNING lines first: stale or unknown commit, coverage
+       not proven complete, no verdict, or summary counts disagreeing with findings
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import validate_report  # noqa: E402
 from severity_util import (  # noqa: E402
+    has_complete_review_coverage,
     MERGE_CLASS_ORDER,
     SEV_LABELS,
     SEV_ORDER,
@@ -138,9 +140,20 @@ def digest(
             f"STALE: report reviewed {commit[:12]}, HEAD is {head[:12]} ({head_label})"
         )
 
-    coverage = summary.get("review_coverage", {})
-    if coverage.get("complete") is False:
-        warnings.append("review coverage INCOMPLETE (see executive_summary)")
+    coverage = summary.get("review_coverage")
+    if not has_complete_review_coverage(report):
+        if coverage is None:
+            coverage_state = "coverage not recorded"
+        elif coverage.get("complete") is False:
+            coverage_state = "coverage INCOMPLETE"
+        else:
+            coverage_state = (
+                "coverage not verified (required reviewer or provider evidence missing)"
+            )
+        warnings.append(f"review {coverage_state}")
+    verdict = summary.get("verdict_action") or summary.get("verdict_text")
+    if not verdict:
+        warnings.append("report states no verdict")
 
     counts = dict.fromkeys(SEV_ORDER, 0)
     for sev, _ in rows:
@@ -163,20 +176,16 @@ def digest(
     )
     if commit and head == commit:
         lines.append(f"HEAD matches {head[:12]} ({head_label})")
-    verdict = summary.get("verdict_action") or summary.get("verdict_text")
     lines.append(
         "verdict: " + (text(verdict, 180, "verdict") if verdict else "not stated")
     )
     lines.append("summary: " + text(summary["overall_assessment"], 220, "summary"))
-    if coverage:
-        state = {True: "complete", False: "INCOMPLETE"}.get(
-            coverage.get("complete"), "not stated"
-        )
+    if has_complete_review_coverage(report):
         lines.append(
-            f"coverage: {state}, reviewers {len(coverage.get('completed_reviewers', {}))}"
+            f"coverage: complete, {len(coverage['required_reviewers'])} required reviewers"
         )
     else:
-        lines.append("coverage: not recorded")
+        lines.append(f"{coverage_state} (see executive_summary)")
     merge = [
         f"{mc} {n}"
         for mc in MERGE_CLASS_ORDER
@@ -219,7 +228,7 @@ def digest(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Digest a review report.json (or the newest one under a directory)."
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument(
         "path", type=Path, help="report.json or a directory holding report.json files"

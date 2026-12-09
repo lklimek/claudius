@@ -97,7 +97,7 @@ For a direct dispatch, `workspaceRoot` is exactly the `--cwd` passed to `task` �
 
 ## Monitoring Loop
 
-Wait with `python3 <plugin-root>/scripts/codex_wait.py <job-id>`: it reads the job's own `jobs/<job-id>.json` in any Codex store (no cwd, team or session discovery), checks a populated `pid` on every poll, and prints status, duration and a bounded result or log tail; exit 0 only for `completed` (`--help` lists the rest). Never parse the `codex-companion.mjs status` text table: its column order differs between running and finished jobs. The default timeout fits a foreground Bash call; for longer jobs run it as `run_in_background` with a larger `--timeout`. A backgrounded waiter inherits the silent-kill risk below (§ Harness Kills of a Backgrounded Task) — periodically confirm it's alive.
+Wait with `python3 <plugin-root>/scripts/codex_wait.py <job-id>`: it reads the job's own `jobs/<job-id>.json` in any Codex store (no cwd, team or session discovery), checks a populated `pid` on every poll, and prints status, duration and a bounded result or log tail; exit 0 only for `completed` (`--help` lists the rest). Never parse the `codex-companion.mjs status` text table: its column order differs between running and finished jobs. The default `--timeout` (110 s) fits the Bash tool's default 120 s timeout; for longer waits run it as `run_in_background` with a larger `--timeout`. A backgrounded waiter inherits the silent-kill risk below (§ Harness Kills of a Backgrounded Task) — periodically confirm it's alive.
 
 ## Same-`--cwd` Collisions
 

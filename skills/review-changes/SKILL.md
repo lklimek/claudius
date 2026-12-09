@@ -93,7 +93,7 @@ Follow [consolidation.md](references/consolidation.md) in both modes for prepare
 
 ## 5. Reports and Validation
 
-Read a finished report through `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/report_digest.py <REPORT_DIR> -C <worktree>` first; open `report.json` only for a named finding. Request HTML/PDF via `finalize --format`; to re-render an existing report: `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/generate_review_report.py <REPORT_DIR>/report.json --format html` (or `pdf`). For interactive triage, use the `claudius:triage-findings` skill with the `<REPORT_DIR>/report.json` path.
+Read a finished report through `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/report_digest.py <REPORT_DIR> -C <worktree>` first (exit 0 means valid and current; findings may still block); open `report.json` only for a named finding. Request HTML/PDF via `finalize --format`; to re-render an existing report: `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/generate_review_report.py <REPORT_DIR>/report.json --format html` (or `pdf`). For interactive triage, use the `claudius:triage-findings` skill with the `<REPORT_DIR>/report.json` path.
 
 **Validate Findings** (opt-in, coordinator-only, never automatic; `validate` mode): to add `ai_assessment`, `ai_verdict`, and `ai_verdict_confidence` to a consolidated report — and re-estimate floats a partial producer omitted — follow [finding-validation.md](references/finding-validation.md).
 
