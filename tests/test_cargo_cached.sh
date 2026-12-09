@@ -82,6 +82,9 @@
 #   K77 fast clippy, auto-isolated -> not flagged as fake green
 #   K78 fast clippy, explicit dir  -> flagged with clippy guidance, also on replay
 #   K79 failed run                 -> never recorded; identical re-run executes again
+#   K80 low disk, default knob     -> exit 75 before cargo, names the target root
+#   K81 CLAUDIUS_MIN_FREE_GB=0     -> low-disk check off, cargo runs
+#   K82 low disk, cached pass      -> replay and pass-through still work
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -100,6 +103,7 @@ export CLAUDIUS_BUILD_LOCK_DIR="$WORK/build-locks"
 unset CLAUDIUS_TARGET_PREFIX
 unset CLAUDIUS_MAX_PARALLEL_BUILDS   # K48 asserts the built-in default cap
 unset CLAUDIUS_BUILD_SLOT_WAIT_SECONDS
+export CLAUDIUS_MIN_FREE_GB=0   # the real disk must not decide; K80-K82 stub df
 COUNTER="$WORK/counter"; echo 0 > "$COUNTER"; export COUNTER
 # Fixed "canonical" target dir the stub reports for `cargo metadata` — the wrapper
 # derives each checkout's isolated dir UNDER this (see K19-K24).
@@ -1634,6 +1638,54 @@ if [ "$RC1" = 101 ] && [ "$RC2" = 101 ] && [ "$RC3" = 0 ] && [ "$RC4" = 0 ] \
   ok "K79 failures re-ran and left no record; the later pass replayed"
 else
   bad "K79 (rc=$RC1/$RC2/$RC3/$RC4 counter=$(counter) before=$BEFORE failed_records=$failed_records out2='${OUT2//$'\n'/ }')"
+fi
+
+# --- Low-disk preflight (df stubbed; the real disk never decides) -------------
+DFDIR="$WORK/dfbin"; mkdir -p "$DFDIR"
+cat > "$DFDIR/df" <<'EOF'
+#!/usr/bin/env bash
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+echo "stubfs 1073741824 0 ${STUB_DF_AVAIL_KB:-1073741824} 1% /"
+EOF
+chmod +x "$DFDIR/df"
+DCACHE="$WORK/cache-disk"
+run_disk() {  # $1=available KiB, $2=CLAUDIUS_MIN_FREE_GB ("" = unset), rest=args
+  local avail="$1" min="$2"; shift 2
+  OUT=$(cd "$REPO" && if [ -n "$min" ]; then export CLAUDIUS_MIN_FREE_GB="$min"; else unset CLAUDIUS_MIN_FREE_GB; fi \
+        && CLAUDIUS_CACHE_DIR="$DCACHE" CLAUDIUS_FORCE=0 STUB_DF_AVAIL_KB="$avail" \
+        PATH="$DFDIR:$STUBDIR:$PATH" "$BASHBIN" "$WRAPPER" "$@" 2>&1); RC=$?
+}
+
+echo "=== K80: below the default free-space floor the build is refused ==="
+BEFORE=$(counter)
+run_disk 1048576 "" test --k80     # 1 GiB free, default floor 10 GiB
+if [ "$RC" = 75 ] && [ "$(counter)" = "$BEFORE" ] && grep -q "1 GiB free" <<<"$OUT" \
+   && grep -q "CLAUDIUS_MIN_FREE_GB=10" <<<"$OUT" && grep -q "$STUB_TARGET_DIR/claudius-checkouts" <<<"$OUT" \
+   && ! grep -qs -- "--k80" "$DCACHE/ledger/records.jsonl"; then
+  ok "K80 exit 75 with no cargo run or record; message names free space, floor and target root"
+else
+  bad "K80 (rc=$RC counter=$(counter) before=$BEFORE out='${OUT//$'\n'/ }')"
+fi
+
+echo "=== K81: CLAUDIUS_MIN_FREE_GB=0 turns the check off ==="
+BEFORE=$(counter)
+run_disk 1048576 0 test --k81
+if [ "$RC" = 0 ] && [ "$(counter)" = "$((BEFORE + 1))" ]; then
+  ok "K81 floor 0: cargo ran despite 1 GiB free"
+else
+  bad "K81 (rc=$RC counter=$(counter) before=$BEFORE out='${OUT//$'\n'/ }')"
+fi
+
+echo "=== K82: a cached pass and pass-through subcommands ignore low disk ==="
+run_disk 1073741824 "" test --k82  # plenty of space: records a pass
+BEFORE=$(counter)
+run_disk 1048576 "" test --k82; rc_replay=$RC; out_replay=$OUT
+run_disk 1048576 "" metadata --format-version 1 --no-deps; rc_meta=$RC
+if [ "$rc_replay" = 0 ] && grep -q "CACHED verification" <<<"$out_replay" && [ "$rc_meta" = 0 ] \
+   && [ "$(counter)" = "$BEFORE" ]; then
+  ok "K82 replay and metadata answered below the floor"
+else
+  bad "K82 (replay rc=$rc_replay meta rc=$rc_meta counter=$(counter) before=$BEFORE out='${out_replay//$'\n'/ }')"
 fi
 
 echo ""

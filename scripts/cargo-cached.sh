@@ -26,6 +26,8 @@
 # and the build seeking admission.
 # CLAUDIUS_BUILD_SLOT_WAIT_SECONDS (default 900, 0 for an immediate attempt)
 # bounds admission and slot wait. A timeout exits 75 without running Cargo.
+# CLAUDIUS_MIN_FREE_GB (default 10, 0 = off): a real build exits 75 without
+# running Cargo when the target dir's filesystem has less free space.
 set -uo pipefail
 
 # A spawned agent's Bash tool can start with a PATH that omits ~/.cargo/bin
@@ -560,6 +562,33 @@ acquire_build_slot() {
 }
 # Lock order: per-key, admission, then slot. Replays never enter admission,
 # and the fake-green stopwatch only measures Cargo.
+# --- Low-disk preflight ------------------------------------------------------
+# A full disk breaks every session's builds at once (isolated target dirs grow
+# without bound), so refuse one build instead. Nothing is cleaned up here.
+check_free_space() {
+  local min="${CLAUDIUS_MIN_FREE_GB:-10}" dir="${effective_target_dir:-$checkout_root}" avail="" hint
+  [[ "$min" =~ ^[0-9]+$ ]] || min=10
+  min=$(( 10#$min ))
+  (( min > 0 )) || return 0
+  [[ "$dir" == /* ]] || dir="$PWD/$dir"
+  # The target dir may not exist yet: measure its nearest existing ancestor.
+  while [[ ! -d "$dir" ]]; do dir="${dir%/*}"; dir="${dir:-/}"; done
+  # POSIX df -P: second line, fourth field = available 1024-byte blocks.
+  { read -r _; read -r _ _ _ avail _; } < <(df -Pk -- "$dir" 2>/dev/null)
+  [[ "$avail" =~ ^[0-9]+$ ]] || return 0
+  (( avail < min * 1048576 )) || return 0
+  if (( auto_isolated )); then
+    printf -v hint 'prune isolated target dirs under %s (never removed automatically)' "$target_root"
+  else
+    printf -v hint 'free space in the target dir %s' "$effective_target_dir"
+  fi
+  printf 'claudius: only %s GiB free for %s (below CLAUDIUS_MIN_FREE_GB=%s); not running Cargo.\n' \
+    "$(( avail / 1048576 ))" "$dir" "$min" >&2
+  printf 'claudius: %s, or lower CLAUDIUS_MIN_FREE_GB (0 = off).\n' "$hint" >&2
+  exit 75
+}
+check_free_space
+
 if command -v flock >/dev/null 2>&1; then acquire_build_slot; fi
 
 run_cargo() (
