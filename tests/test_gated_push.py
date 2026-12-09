@@ -49,28 +49,20 @@ def commit(cwd: Path, name: str, text: str, msg: str) -> str:
 
 
 class FakeGh:
-    """PR 7: feature -> main; records calls; serves the body it was given."""
+    """PR 7: feature -> main; records calls."""
 
-    def __init__(self, head: str = "feature", base: str = "main", edit_rc: int = 0):
+    def __init__(self, head: str = "feature", base: str = "main"):
         self.pr = {
             "baseRefName": base,
             "headRefName": head,
             "url": "https://github.com/o/r/pull/7",
         }
-        self.body = "old"
-        self.edit_rc = edit_rc
         self.calls: list[list[str]] = []
 
     def __call__(self, args: list[str], cwd: str):
         self.calls.append(args)
-        if args[:2] == ["pr", "view"] and "body" in args:
-            return 0, json.dumps({"body": self.body}), ""
         if args[:2] == ["pr", "view"]:
             return 0, json.dumps(self.pr), ""
-        if args[:2] == ["pr", "edit"]:
-            if self.edit_rc == 0:
-                self.body = Path(args[args.index("--body-file") + 1]).read_text()
-            return self.edit_rc, "", "HTTP 403" if self.edit_rc else ""
         raise AssertionError(f"unexpected gh call {args}")
 
 
@@ -263,30 +255,20 @@ def test_pr_base_is_used(repo: dict, capsys) -> None:
     assert code == gp.EXIT_REFUSED and "base branch" in out  # head == base name
 
 
-def test_body_applied_after_verified_push(repo: dict, capsys) -> None:
-    body = repo["tmp"] / "body.md"
-    body.write_text("new body\n", encoding="utf-8")
+def test_only_reads_the_pr(repo: dict, capsys) -> None:
+    """May run under ghsudo: push and verify only, never edit the PR."""
     gh = FakeGh()
-    code, out = run(capsys, repo, "--pr", "7", "--body-file", str(body), gh=gh)
-    assert code == 0 and "body" in out
-    assert gh.body == "new body\n"
-    edit = next(i for i, c in enumerate(gh.calls) if c[:2] == ["pr", "edit"])
-    assert edit == len(gh.calls) - 2  # edit, then the verifying view
+    code, _ = run(capsys, repo, "--pr", "7", gh=gh)
+    assert code == 0
+    assert all(c[:2] == ["pr", "view"] for c in gh.calls)
 
 
-def test_body_failure_after_push_has_own_code(repo: dict, capsys) -> None:
+def test_body_file_option_is_gone(repo: dict) -> None:
     body = repo["tmp"] / "body.md"
-    body.write_text("new body\n", encoding="utf-8")
-    code, out = run(
-        capsys, repo, "--pr", "7", "--body-file", str(body), gh=FakeGh(edit_rc=1)
-    )
-    assert code == gp.EXIT_BODY_FAILED
-    assert remote(repo) == head(repo) and "pushed" in out
-
-
-def test_body_file_requires_pr(repo: dict, capsys) -> None:
+    body.write_text("b\n", encoding="utf-8")
+    argv = ["-C", str(repo["work"]), "--pr", "7", "--body-file", str(body)]
     with pytest.raises(SystemExit) as exc:
-        gp.main(["-C", str(repo["work"]), "--body-file", "x"], FakeGh(), FakeGate())
+        gp.main(argv, FakeGh(), FakeGate())
     assert exc.value.code == 2
 
 
@@ -314,22 +296,3 @@ def test_never_plain_force(repo: dict, capsys, monkeypatch: pytest.MonkeyPatch) 
     run(capsys, repo, "--lease", tip)
     pushes = [a for a in seen if a and a[0] == "push"]
     assert pushes and all("--force" not in a and "-f" not in a for a in pushes)
-
-
-def test_missing_body_file_is_a_usage_error_before_any_push(repo: dict) -> None:
-    before = remote(repo)
-    with pytest.raises(SystemExit) as exc:
-        gp.main(
-            [
-                "-C",
-                str(repo["work"]),
-                "--pr",
-                "7",
-                "--body-file",
-                str(repo["tmp"] / "nope"),
-            ],
-            FakeGh(),
-            FakeGate(),
-        )
-    assert exc.value.code == 2
-    assert remote(repo) == before

@@ -3,7 +3,7 @@
 
 Usage: gated_push.py [-C PATH] [--remote R] [--pr N | --base BRANCH]
                      [--expect-head SHA] [--lease SHA] [--gate-bot LOGIN]
-                     [--body-file FILE] [--dry-run]
+                     [--dry-run]
 
 Gates, in order: no operation in progress; branch checked out and not a base
 branch (main, master, dev, develop, trunk, vX.Y-dev, or the PR/target base);
@@ -14,16 +14,16 @@ ancestor of HEAD; the live remote tip is known and either equals HEAD (nothing
 to push), is an ancestor (fast-forward) or equals --lease (forced with
 ``--force-with-lease``, never plain ``--force``); with --gate-bot, ``pr_watch.py
 gate`` reports no running review. Then pushes the exact SHA, checks it with
-``git ls-remote``, and applies --body-file to the PR. --dry-run stops before the
-push and prints the plan.
+``git ls-remote``. --dry-run stops before the push and prints the plan.
 
 These are the mechanical gates of git-and-github § Before Every Push only: the
 review gate, bot reconciliation and force-push approval stay with the caller.
-Uses plain git/gh; for elevated access wrap the whole command in ghsudo.
+Uses plain git/gh and never edits the PR, so the whole command may run under
+ghsudo; PR body edits, comments and creation stay separate calls.
 
 Exit: 0 pushed and verified (or nothing to push); 1 refused, nothing pushed;
 2 usage; 3 HOLD, gate bot reviewing; 4 push failed or not verified, check the
-remote; 5 pushed and verified, PR body not applied.
+remote.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ from typing import Callable, Optional
 
 from origin_freshness import git_env
 
-EXIT_OK, EXIT_REFUSED, EXIT_HOLD, EXIT_PUSH_FAILED, EXIT_BODY_FAILED = 0, 1, 3, 4, 5
+EXIT_OK, EXIT_REFUSED, EXIT_HOLD, EXIT_PUSH_FAILED = 0, 1, 3, 4
 GATE_IDLE, GATE_REVIEWING = 0, 3  # pr_watch.py gate exit codes
 BASE_BRANCH = re.compile(r"^(main|master|dev|develop|trunk)$|^v\d+(\.\d+)*-dev$")
 CONTROL = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f]")
@@ -261,27 +261,11 @@ def check(args: argparse.Namespace, gh: Runner, gate: Runner) -> tuple[list, dic
     return ["push", *push, args.remote, f"{head}:{ref}"], facts
 
 
-def apply_body(gh: Runner, cwd: str, pr: int, body_file: str) -> Optional[str]:
-    """Edit the PR body and read it back; return an error or None."""
-    rc, _, err = gh(["pr", "edit", str(pr), "--body-file", body_file], cwd)
-    if rc != 0:
-        return f"gh pr edit: {first_line(err) or f'exit {rc}'}"
-    rc, out, err = gh(["pr", "view", str(pr), "--json", "body"], cwd)
-    try:
-        live = json.loads(out)["body"] if rc == 0 else None
-    except (ValueError, KeyError, TypeError):
-        live = None
-    want = Path(body_file).read_text(encoding="utf-8")
-    if live is None or live.replace("\r\n", "\n").strip() != want.strip():
-        return "PR body differs from the file after the edit"
-    return None
-
-
 def parse_args(argv: list) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("-C", dest="path", default=".", help="worktree (default: cwd)")
     p.add_argument("--remote", default="origin")
-    p.add_argument("--pr", type=int, help="PR number: base, head check, gate, body")
+    p.add_argument("--pr", type=int, help="PR number: base, head check, gate")
     p.add_argument("--base", help="target base branch name when there is no PR")
     p.add_argument("--expect-head", help="reviewed head SHA HEAD must equal")
     p.add_argument("--lease", help="checked remote SHA: force with lease")
@@ -290,14 +274,9 @@ def parse_args(argv: list) -> argparse.Namespace:
         default=os.environ.get("GATE_BOT"),
         help="run pr_watch.py gate for this bot (env GATE_BOT); needs --pr",
     )
-    p.add_argument("--body-file", help="PR body applied after a verified push")
     p.add_argument("--dry-run", action="store_true", help="print the plan only")
     p.add_argument("--timeout", type=float, default=60, help="network timeout (s)")
     args = p.parse_args(argv)
-    if args.pr is None and args.body_file:
-        p.error("--body-file needs --pr")
-    if args.body_file and not os.path.isfile(args.body_file):
-        p.error(f"--body-file {args.body_file}: no such file")
     if args.pr is None and any(a.startswith("--gate-bot") for a in argv):
         p.error("--gate-bot needs --pr")
     if args.pr is None:
@@ -327,8 +306,6 @@ def main(
         print(
             "dry-run: " + ("nothing to push" if not push else "git " + " ".join(push))
         )
-        if args.body_file:
-            print(f"dry-run: then gh pr edit {args.pr} --body-file {args.body_file}")
         return EXIT_OK
     if push:
         try:
@@ -347,12 +324,6 @@ def main(
         print(f"pushed {head} verified by ls-remote")
     else:
         print(f"already pushed: remote is {head}")
-    if args.body_file:
-        error = apply_body(gh, args.cwd, args.pr, args.body_file)
-        if error:
-            print(f"FAILED: body not applied: {error}")
-            return EXIT_BODY_FAILED
-        print(f"body: applied to PR #{args.pr} and read back")
     return EXIT_OK
 
 
