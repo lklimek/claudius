@@ -283,3 +283,108 @@ def test_verification_failure_after_rebase_is_not_success(
     code, out = run(capsys, repo, "origin/main")
     assert code == br.EXIT_UNVERIFIED
     assert "boom" in out and "backup:" in out
+
+
+@pytest.mark.parametrize("old_base", ["HEAD", "origin/feature", "feature"])
+def test_old_base_equal_to_head_is_refused(repo: dict, capsys, old_base: str) -> None:
+    move_base(repo)
+    old = head(repo)
+    code, out = run(capsys, repo, "origin/main", "--old-base", old_base)
+    assert code == br.EXIT_REFUSED and "--old-base" in out
+    assert head(repo) == old
+
+
+def test_old_base_not_an_ancestor_is_refused(repo: dict, capsys) -> None:
+    move_base(repo)
+    old = head(repo)
+    code, out = run(capsys, repo, "origin/main", "--old-base", "origin/main")
+    assert code == br.EXIT_REFUSED and "--old-base" in out
+    assert head(repo) == old
+
+
+def conflict_and_continue(repo: dict, text: str) -> tuple[str, str]:
+    """Conflicting rebase resolved with ``text``; returns (out, backup ref)."""
+    move_base(repo, "a.txt", LINES.replace("line2\n", "base2\n"))
+    code, out = run_cli(repo, "origin/main")
+    assert code == br.EXIT_CONFLICT
+    (repo["work"] / "a.txt").write_text(text, encoding="utf-8")
+    git(repo["work"], "add", "a.txt")
+    subprocess.run(
+        ["git", "rebase", "--continue"],
+        cwd=repo["work"],
+        check=True,
+        capture_output=True,
+        env={**os.environ, **GIT_ISOLATION, "GIT_EDITOR": "true"},
+    )
+    backup = next(ln.split()[1] for ln in out.splitlines() if ln.startswith("backup:"))
+    return out, backup
+
+
+def run_cli(repo: dict, *argv: str) -> tuple[int, str]:
+    p = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "branch_rebase.py"),
+         "-C", str(repo["work"]), "--assume-not-stacked", *argv],
+        capture_output=True, text=True, env={**os.environ, **GIT_ISOLATION},
+    )  # fmt: skip
+    return p.returncode, p.stdout + p.stderr
+
+
+def test_conflict_prints_lease_and_verify_command(repo: dict, capsys) -> None:
+    remote = git(repo["origin"], "rev-parse", "feature")
+    out, backup = conflict_and_continue(repo, "garbage\n")
+    assert f"lease: {remote}" in out
+    assert f"--verify {backup}" in out
+
+
+def test_verify_mode_reports_a_botched_resolution(repo: dict, capsys) -> None:
+    remote = git(repo["origin"], "rev-parse", "feature")
+    _, backup = conflict_and_continue(repo, "garbage\n")
+    code, out = run(capsys, repo, "origin/main", "--verify", backup)
+    assert code == 0
+    assert (
+        "range-diff: 1 identical" in out and "0 changed, 0 dropped, 0 added" not in out
+    )
+    assert "patch: CHANGED a.txt" in out
+    assert f"lease: {remote}" in out  # remote tip is in the backup, not in HEAD
+
+
+def test_verify_mode_refuses_head_not_on_onto(repo: dict, capsys) -> None:
+    old = head(repo)
+    move_base(repo)
+    git(repo["work"], "update-ref", "refs/backup/feature/x", old)
+    code, out = run(capsys, repo, "origin/main", "--verify", "refs/backup/feature/x")
+    assert code == br.EXIT_UNVERIFIED and "not on" in out
+
+
+def test_rerun_after_rebase_points_to_the_backup(repo: dict, capsys) -> None:
+    move_base(repo)
+    code, out = run(capsys, repo, "origin/main")
+    assert code == 0
+    backup = next(ln.split()[1] for ln in out.splitlines() if ln.startswith("backup:"))
+    code, out = run(capsys, repo, "origin/main")
+    assert code == br.EXIT_REFUSED
+    assert f"--verify {backup}" in out
+
+
+def test_rebase_merges_config_does_not_keep_merges(repo: dict, capsys) -> None:
+    work = repo["work"]
+    git(work, "config", "rebase.rebaseMerges", "true")
+    git(work, "switch", "-qc", "side", "origin/main")
+    commit(work, "s.txt", "s\n", "side")
+    git(work, "switch", "-q", "feature")
+    git(work, "merge", "-q", "--no-ff", "-m", "merge side", "side")
+    git(work, "push", "-q", "origin", "feature")
+    move_base(repo)
+    code, _ = run(capsys, repo, "origin/main")
+    assert code == 0
+    assert git(work, "rev-list", "--merges", "origin/main..HEAD") == ""
+
+
+def test_noop_rerun_after_conflict_points_to_the_backup(repo: dict, capsys) -> None:
+    """Rerunning (not --verify) after --continue must not read as a verified rebase."""
+    _, backup = conflict_and_continue(repo, "garbage\n")
+    git(repo["work"], "branch", "--unset-upstream")
+    git(repo["work"], "push", "-q", "origin", "--delete", "feature")
+    code, out = run(capsys, repo, "origin/main")
+    assert code == 0
+    assert f"nothing to rebase; verify the earlier rebase with --verify {backup}" in out

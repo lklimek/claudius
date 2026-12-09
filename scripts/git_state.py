@@ -7,13 +7,15 @@ PATH defaults to every worktree of the repository containing the current
 directory. Per worktree: branch, HEAD, ahead/behind its upstream and the base
 (default: the remote's default branch), dirty count, an in-progress
 rebase/merge/cherry-pick/revert/bisect, and the live remote head (one
-``git ls-remote`` per remote) compared with HEAD.
+``git ls-remote`` per repository and remote) compared with HEAD.
 
-Read-only: no fetch unless ``--fetch`` (plain ``git fetch <remote>``), and git
-runs with ``GIT_OPTIONAL_LOCKS=0`` so ``status`` never writes the index.
+Read-only: no fetch unless ``--fetch`` (plain ``git fetch <remote>`` for each
+branch's remote and the base's remote), and git runs with
+``GIT_OPTIONAL_LOCKS=0`` so ``status`` never writes the index.
 
 Exit: 0 every field known; 1 some field unknown (remote unreachable, base
-unresolved, fetch failed); 2 usage error or not a repository.
+unresolved or not fetchable, fetch failed) or the listing cut by --limit;
+2 usage error or not a repository.
 """
 
 from __future__ import annotations
@@ -155,6 +157,12 @@ class Tree:
     fields: list = field(default_factory=list)
     remote: tuple = ("", "")
     unknown: bool = False
+    repo: str = ""  # absolute git common dir: remotes are per repository
+
+
+def repo_key(path: str) -> str:
+    common = "rev-parse --path-format=absolute --git-common-dir".split()
+    return try_git(path, *common) or os.path.abspath(path)
 
 
 def worktree_paths(cwd: str) -> list[str]:
@@ -166,11 +174,19 @@ def worktree_paths(cwd: str) -> list[str]:
     return paths
 
 
-def inspect(path: str, base: Optional[str]) -> Tree:
+def remote_of(cwd: str, ref: str) -> Optional[str]:
+    """Remote owning a remote-tracking ref, or None."""
+    full = try_git(cwd, "rev-parse", "--symbolic-full-name", ref) or ""
+    remotes = (try_git(cwd, "remote") or "").split()
+    return next((r for r in remotes if full.startswith(f"refs/remotes/{r}/")), None)
+
+
+def inspect(path: str, base: Optional[str], unfetched_base: bool = False) -> Tree:
     tree = Tree(path)
     if not os.path.isdir(path):
         tree.missing = True
         return tree
+    tree.repo = repo_key(path)
     tree.head = try_git(path, "rev-parse", "HEAD") or ""
     tree.branch = try_git(path, "symbolic-ref", "--quiet", "--short", "HEAD")
     if tree.branch:
@@ -185,7 +201,10 @@ def inspect(path: str, base: Optional[str]) -> Tree:
         tree.remote = branch_remote(path, tree.branch)
     base_ref = base or default_base(path, tree.remote[0] or "origin")
     base_counts = counts(path, base_ref) if base_ref else None
-    if base_counts:
+    if base_counts and unfetched_base:
+        tree.fields.append(f"base {base_ref} {base_counts} (not fetched)")
+        tree.unknown = True
+    elif base_counts:
         tree.fields.append(f"base {base_ref} {base_counts}")
     else:
         tree.fields.append(f"base {base_ref or '?'} unknown")
@@ -210,10 +229,10 @@ def remote_field(tree: Tree, live: dict, errors: dict) -> str:
     if tree.branch is None:
         return "remote n/a"
     remote, ref = tree.remote
-    if remote in errors:
+    if (tree.repo, remote) in errors:
         tree.unknown = True
-        return f"remote unknown ({errors[remote]})"
-    sha = live.get((remote, ref))
+        return f"remote unknown ({errors[tree.repo, remote]})"
+    sha = live.get((tree.repo, remote, ref))
     if sha is None:
         return "remote absent"
     text = f"remote {sha[:7]} {compare_remote(tree.path, sha, tree.head)}"
@@ -250,30 +269,39 @@ def main(argv: Optional[list] = None) -> int:
     cut = len(paths) - args.limit if 0 < args.limit < len(paths) else 0
     if cut:
         paths = paths[: args.limit]
-    notes, errors = [], {}
-    by_remote: dict[str, tuple[str, set]] = {}
-    for path in paths:
-        if os.path.isdir(path):
-            branch = try_git(path, "symbolic-ref", "--quiet", "--short", "HEAD")
-            if branch:
-                remote, ref = branch_remote(path, branch)
-                by_remote.setdefault(remote, (path, set()))[1].add(ref)
+    notes, errors, unfetched = [], {}, set()
+    lookups: dict[tuple, tuple[str, set]] = {}  # (repo, remote) -> (cwd, refs)
+    fetches: dict[tuple, str] = {}  # (repo, remote) -> cwd
+    for path in filter(os.path.isdir, paths):
+        repo = repo_key(path)
+        branch = try_git(path, "symbolic-ref", "--quiet", "--short", "HEAD")
+        remote = branch_remote(path, branch)[0] if branch else "origin"
+        if branch:
+            lookups.setdefault((repo, remote), (path, set()))[1].add(
+                f"refs/heads/{branch}"
+            )
+            fetches.setdefault((repo, remote), path)
+        base_remote = remote_of(path, args.base) if args.base else remote
+        if base_remote:
+            fetches.setdefault((repo, base_remote), path)
+        elif args.fetch:
+            unfetched.add(path)
     if args.fetch:
-        for remote, (cwd, _) in by_remote.items():
+        for (_, remote), cwd in fetches.items():
             try:
                 git(cwd, "fetch", "--quiet", remote, timeout=args.timeout)
             except GitError as exc:
-                notes.append(f"fetch {remote} failed: {exc}")
-    trees = [inspect(path, args.base) for path in paths]
+                notes.append(f"fetch {remote} in {cwd} failed: {exc}")
+    trees = [inspect(path, args.base, path in unfetched) for path in paths]
     live = {}
-    for remote, (cwd, refs) in by_remote.items():
+    for (repo, remote), (cwd, refs) in lookups.items():
         try:
             found = ls_remote(cwd, remote, sorted(refs), args.timeout)
         except GitError as exc:
-            errors[remote] = str(exc)
+            errors[repo, remote] = str(exc)
             continue
-        live.update({(remote, ref): sha for ref, sha in found.items()})
-    unknown = bool(notes)
+        live.update({(repo, remote, ref): sha for ref, sha in found.items()})
+    unknown = bool(notes or cut)
     for tree in trees:
         if tree.missing:
             print(f"{tree.path} MISSING (prunable)\n  -")

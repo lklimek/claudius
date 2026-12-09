@@ -26,7 +26,6 @@ ANCHORED_SKILLS = (
     "pr-fleet",
     "triage-findings",
     "report-format",
-    "merge-base",
 )
 ALL_SKILL_FILES = sorted((REPO_ROOT / "skills").glob("*/SKILL.md"))
 ROOT = "${CLAUDE_PLUGIN_ROOT}/scripts/"
@@ -139,6 +138,7 @@ UNSAFE_COMMANDS = (
     "ctags -f x",
     "global -u",
     "gtags x",
+    "python3 ${CLAUDE_PLUGIN_ROOT}/scripts/branch_rebase.py origin/main --test x",
     "tree-sitter parse x",
 )
 

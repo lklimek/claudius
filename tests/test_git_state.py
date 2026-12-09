@@ -198,7 +198,8 @@ def test_limit_says_what_was_cut(
         wt = repo["tmp"] / f"wt{i}"
         git(repo["work"], "worktree", "add", "-q", "-b", f"s{i}", str(wt), "main")
     monkeypatch.chdir(repo["work"])
-    _, out = run(capsys, "--limit", "2")
+    code, out = run(capsys, "--limit", "2")
+    assert code == 1  # a partial listing is never a complete answer
     assert out.count("\n  ") == 2
     assert "2 more worktrees not shown" in out
 
@@ -225,3 +226,48 @@ def test_unresolvable_base_is_unknown(repo: dict, capsys) -> None:
     code, out = run(capsys, "--base", "origin/nope", str(repo["work"]))
     assert code == 1
     assert "base origin/nope unknown" in out
+
+
+def test_fetch_fetches_the_base_remote(repo: dict, capsys) -> None:
+    """--base on another remote (fork/upstream setup) is fetched too."""
+    git(repo["tmp"], "clone", "-q", "--bare", str(repo["origin"]), "up.git")
+    up = repo["tmp"] / "up.git"
+    git(repo["work"], "remote", "add", "upstream", str(up))
+    git(repo["work"], "fetch", "-q", "upstream")
+    git(repo["tmp"], "clone", "-q", str(up), "upwork")
+    commit(repo["tmp"] / "upwork", "u.txt", "u\n", "upstream moved")
+    git(repo["tmp"] / "upwork", "push", "-q", "origin", "main")
+    code, out = run(capsys, "--fetch", "--base", "upstream/main", str(repo["work"]))
+    assert code == 0
+    assert "base upstream/main +1 -1" in out
+
+
+def test_fetch_with_local_base_is_unknown(repo: dict, capsys) -> None:
+    code, out = run(capsys, "--fetch", "--base", "main", str(repo["work"]))
+    assert code == 1
+    assert "not fetched" in out
+
+
+def test_fetch_detached_worktree_fetches_base(repo: dict, capsys) -> None:
+    git(repo["work"], "switch", "-q", "--detach")
+    git(repo["origin"], "switch", "-q", "main")
+    commit(repo["origin"], "b.txt", "b\n", "base moved")
+    _, out = run(capsys, "--fetch", str(repo["work"]))
+    assert "base origin/main +1 -1" in out
+
+
+def test_paths_from_different_repos_use_their_own_remote(
+    repo: dict, capsys, tmp_path: Path
+) -> None:
+    other = tmp_path / "second"
+    other.mkdir()
+    (other / "origin").mkdir()
+    git(other / "origin", "init", "-q")
+    commit(other / "origin", "x.txt", "x\n", "x")
+    git(other, "clone", "-q", str(other / "origin"), "work")
+    git(other / "work", "switch", "-qc", "only-in-second")
+    sha = commit(other / "work", "y.txt", "y\n", "y")
+    git(other / "work", "push", "-q", "origin", "only-in-second")
+    code, out = run(capsys, str(repo["work"]), str(other / "work"))
+    assert code == 0
+    assert f"remote {sha[:7]} = local" in out

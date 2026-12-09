@@ -3,22 +3,25 @@
 
 Usage: branch_rebase.py ONTO [--old-base REF] [-C PATH] [--fetch]
                         [--test CMD] [--assume-not-stacked] [--timeout S]
+                        [--verify BACKUP]
 
 Runs ``git rebase ONTO`` (or ``git rebase --onto ONTO OLD_BASE``) on the branch
 checked out at PATH after saving a backup ref, then prints old/new HEAD, a
 range-diff summary, whether the net patch is unchanged, the live remote SHA to
 use as the push lease, and the optional test command's result. Never pushes;
 force-push approval rules are unchanged (git-and-github Safety Rule 2).
+After a conflict is resolved and continued, ``--verify BACKUP`` (printed on
+conflict) reports HEAD against the backup without rebasing.
 
 Refuses before touching history: base branches, detached HEAD, an operation in
-progress, tracked changes, a remote tip not contained in HEAD, an unreachable
-remote, and native gh stack layers (they follow git-and-github
+progress, tracked changes, an OLD_BASE that is not a strict ancestor of HEAD,
+a remote tip not contained in HEAD, an unreachable remote, and native gh stack layers (they follow git-and-github
 references/stacked-prs.md). Unknown stack membership also refuses unless
 ``--assume-not-stacked``.
 
 Exit: 0 done; 1 refused or failed (history untouched); 2 usage; 3 conflict
-(rebase stopped, state kept); 4 rebased but the test command failed; 5 rebased
-but the verification failed.
+(rebase stopped, state kept); 4 rebased but the test command failed; 5
+verification failed (including HEAD not on ONTO).
 """
 
 from __future__ import annotations
@@ -40,6 +43,7 @@ from git_state import (
     in_progress,
     is_ancestor,
     ls_remote,
+    remote_of,
     try_git,
 )
 from origin_freshness import git_env
@@ -158,9 +162,7 @@ def check_preconditions(args: argparse.Namespace, cwd: str, gh: Gh) -> str:
 
 
 def fetch_onto(cwd: str, onto: str, timeout: float) -> None:
-    full = try_git(cwd, "rev-parse", "--symbolic-full-name", onto) or ""
-    remotes = (try_git(cwd, "remote") or "").split()
-    remote = next((r for r in remotes if full.startswith(f"refs/remotes/{r}/")), None)
+    remote = remote_of(cwd, onto)
     if not remote:
         raise Refused(f"--fetch needs a remote-tracking ONTO, got {onto}")
     try:
@@ -169,16 +171,30 @@ def fetch_onto(cwd: str, onto: str, timeout: float) -> None:
         raise Refused(f"fetch {remote} failed: {exc}") from None
 
 
-def remote_lease(cwd: str, branch: str, head: str, timeout: float) -> str:
-    """Live remote tip ("" if absent); refuse when unknown or not in HEAD."""
+def backups(cwd: str, branch: str) -> list[str]:
+    """This branch's backup refs, newest first."""
+    fmt = ["--sort=-refname", "--format=%(refname)", f"refs/backup/{branch}/"]
+    return (try_git(cwd, "for-each-ref", *fmt) or "").split()
+
+
+def remote_lease(cwd: str, branch: str, heads: tuple, timeout: float) -> str:
+    """Live remote tip ("" if absent); refuse when unknown or in none of ``heads``."""
     remote, ref = branch_remote(cwd, branch)
     try:
         sha = ls_remote(cwd, remote, [ref], timeout).get(ref, "")
     except GitError as exc:
         raise Refused(f"remote head unknown ({exc})") from None
-    if sha and not is_ancestor(cwd, sha, head):
+    if sha and not any(is_ancestor(cwd, sha, h) for h in heads):
+        found = next(
+            (b for b in backups(cwd, branch) if is_ancestor(cwd, sha, b)), None
+        )
+        hint = (
+            f"; already rebased? verify with --verify {found}"
+            if found
+            else ": integrate it first"
+        )
         raise Refused(
-            f"remote tip {sha[:12]} ({remote} {ref}) not in local history: integrate it first"
+            f"remote tip {sha[:12]} ({remote} {ref}) not in local history{hint}"
         )
     return sha
 
@@ -255,7 +271,7 @@ def run_test(cwd: str, cmd: str) -> tuple[bool, list]:
     return False, [f"test: FAIL exit {rc} ({took}) log {log}", *tail]
 
 
-def report_conflict(cwd: str) -> None:
+def report_conflict(cwd: str, verify: str) -> None:
     files = (try_git(cwd, "diff", "--name-only", "--diff-filter=U") or "").splitlines()
     stopped = try_git(cwd, "log", "-1", "--format=%h %s", "REBASE_HEAD") or "?"
     print(f"CONFLICT at {clean(stopped)[:90]}")
@@ -267,6 +283,7 @@ def report_conflict(cwd: str) -> None:
         f"continue: resolve, git -C {cwd} add <files>, git -C {cwd} rebase --continue"
     )
     print(f"abort:    git -C {cwd} rebase --abort  (restores the old HEAD)")
+    print(f"verify after --continue: {verify}")
 
 
 def parse_args(argv: list) -> argparse.Namespace:
@@ -279,6 +296,11 @@ def parse_args(argv: list) -> argparse.Namespace:
     p.add_argument("--fetch", action="store_true", help="fetch ONTO's remote first")
     p.add_argument("--test", help="shell command run in the worktree after rebasing")
     p.add_argument(
+        "--verify",
+        metavar="BACKUP",
+        help="no rebase: report HEAD against the pre-rebase BACKUP ref",
+    )
+    p.add_argument(
         "--assume-not-stacked",
         action="store_true",
         help="proceed when native-stack membership cannot be determined",
@@ -287,49 +309,20 @@ def parse_args(argv: list) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
-def main(argv: Optional[list] = None, gh: Gh = run_gh) -> int:
-    args = parse_args(sys.argv[1:] if argv is None else argv)
-    try:
-        cwd = git(args.path, "rev-parse", "--show-toplevel").strip()
-        branch = check_preconditions(args, cwd, gh)
-        if args.fetch:
-            fetch_onto(cwd, args.onto, args.timeout)
-        onto = try_git(
-            cwd, "rev-parse", "--verify", "--quiet", f"{args.onto}^{{commit}}"
-        )
-        old_base = args.old_base and try_git(
-            cwd, "rev-parse", "--verify", "--quiet", f"{args.old_base}^{{commit}}"
-        )
-        if not onto or (args.old_base and not old_base):
-            raise Refused(f"unknown ref: {args.onto if not onto else args.old_base}")
-        old = git(cwd, "rev-parse", "HEAD").strip()
-        lease = remote_lease(cwd, branch, old, args.timeout)
-        ref = backup(cwd, branch, old)
-    except (Refused, GitError) as exc:
-        print(f"REFUSED: {exc}")
-        return EXIT_REFUSED
+def resolve(cwd: str, ref: str) -> str:
+    sha = try_git(cwd, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+    if not sha:
+        raise Refused(f"unknown ref: {ref}")
+    return sha
 
-    cmd = ["git", "rebase", "--no-autostash", "--no-autosquash", "--no-update-refs"]
-    cmd += ["--no-rebase-merges", "--onto", onto, old_base] if old_base else [onto]
-    env = dict(git_env(os.environ), GIT_EDITOR="true")
-    p = subprocess.run(
-        cmd, cwd=cwd, capture_output=True, text=True, env=env, check=False
-    )
-    print(f"backup: {ref} (old {old[:12]})")
-    if p.returncode != 0:
-        if in_progress(cwd) == "REBASE":
-            report_conflict(cwd)
-            return EXIT_CONFLICT
-        print(
-            f"FAILED: git rebase: {first_line(p.stderr) or p.returncode}; HEAD {old[:12]}"
-        )
-        return EXIT_REFUSED
 
+def report(cwd: str, onto: str, old_base: Optional[str], old: str, lease: str) -> int:
+    """Range-diff, patch and lease of HEAD against the pre-rebase ``old``."""
     new = git(cwd, "rev-parse", "HEAD").strip()
-    print(
-        f"rebased {branch} onto {args.onto} ({onto[:12]}): old {old[:12]} new {new[:12]}"
-    )
+    print(f"onto {onto[:12]}: old {old[:12]} new {new[:12]}")
     try:
+        if not is_ancestor(cwd, onto, new):
+            raise GitError(f"HEAD is not on {onto[:12]}")
         base_point = old_base or git(cwd, "merge-base", onto, old).strip()
         counts, details = range_diff(cwd, f"{base_point}..{old}", f"{onto}..{new}")
         before = file_patches(cwd, base_point, old)
@@ -354,17 +347,80 @@ def main(argv: Optional[list] = None, gh: Gh = run_gh) -> int:
         if not changed
         else f"patch: CHANGED {', '.join(changed[:MAX_DETAIL])}{more}"
     )
-    print(
-        f"lease: {lease} (remote tip before rebase; force-push approval rules unchanged)"
-        if lease
-        else "lease: none (branch not on remote)"
+    print(lease_line(lease))
+    return EXIT_OK
+
+
+def lease_line(lease: str) -> str:
+    if not lease:
+        return "lease: none (branch not on remote)"
+    return f"lease: {lease} (remote tip before rebase; force-push approval rules unchanged)"
+
+
+def main(argv: Optional[list] = None, gh: Gh = run_gh) -> int:
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    try:
+        cwd = git(args.path, "rev-parse", "--show-toplevel").strip()
+        if args.verify:
+            if in_progress(cwd):
+                raise Refused("operation in progress: finish it first")
+            branch = try_git(cwd, "symbolic-ref", "--quiet", "--short", "HEAD")
+            if not branch:
+                raise Refused("detached HEAD: check out the feature branch")
+            old = resolve(cwd, args.verify)
+        else:
+            branch = check_preconditions(args, cwd, gh)
+            if args.fetch:
+                fetch_onto(cwd, args.onto, args.timeout)
+            old = git(cwd, "rev-parse", "HEAD").strip()
+        onto = resolve(cwd, args.onto)
+        old_base = args.old_base and resolve(cwd, args.old_base)
+        if old_base and (old_base == old or not is_ancestor(cwd, old_base, old)):
+            raise Refused(
+                f"--old-base {args.old_base} must be a strict ancestor of {old[:12]}"
+            )
+        new = git(cwd, "rev-parse", "HEAD").strip()
+        lease = remote_lease(cwd, branch, (old, new), args.timeout)
+        if args.verify:
+            return report(cwd, onto, old_base, old, lease)
+        earlier = backups(cwd, branch)
+        ref = backup(cwd, branch, old)
+    except (Refused, GitError) as exc:
+        print(f"REFUSED: {exc}")
+        return EXIT_REFUSED
+
+    cmd = ["git", "rebase", "--no-autostash", "--no-autosquash", "--no-update-refs"]
+    cmd += ["--no-rebase-merges"]
+    cmd += ["--onto", onto, old_base] if old_base else [onto]
+    env = dict(git_env(os.environ), GIT_EDITOR="true")
+    p = subprocess.run(
+        cmd, cwd=cwd, capture_output=True, text=True, env=env, check=False
     )
-    if args.test:
+    print(f"backup: {ref} (old {old[:12]})")
+    if p.returncode != 0:
+        if in_progress(cwd) == "REBASE":
+            print(lease_line(lease))
+            verify = f"python3 {os.path.abspath(__file__)} -C {cwd} {onto}"
+            verify += f" --old-base {old_base}" if old_base else ""
+            report_conflict(cwd, f"{verify} --verify {ref}")
+            return EXIT_CONFLICT
+        print(
+            f"FAILED: git rebase: {first_line(p.stderr) or p.returncode}; HEAD {old[:12]}"
+        )
+        return EXIT_REFUSED
+    print(f"rebased {branch} onto {args.onto}")
+    if earlier and not old_base and is_ancestor(cwd, onto, old):
+        print(
+            f"HEAD was already on {args.onto}: nothing to rebase; "
+            f"verify the earlier rebase with --verify {earlier[0]}"
+        )
+    code = report(cwd, onto, old_base, old, lease)
+    if code == EXIT_OK and args.test:
         ok, lines = run_test(cwd, args.test)
         print("\n".join(lines))
         if not ok:
             return EXIT_TEST_FAILED
-    return EXIT_OK
+    return code
 
 
 if __name__ == "__main__":
