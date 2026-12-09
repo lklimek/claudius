@@ -16,7 +16,7 @@ StatCounter reports **screen** size in **logical (CSS) pixels**. A browser viewp
 | V6 | Phone, primary | 390x844, 414x896 | 6.3%, 11.4% | Most common iPhone sizes; together with 360x800 they cover 27% of phones. |
 | V7 | Tablet | 768x1024 portrait, 1024x768 landscape | 10.0% (768x1024) | Most common tablet size. The data cannot show orientation (iPads report portrait), so test both. |
 | V8 | Tablet, large | 800x1280, 820x1180 portrait | 7.4%, 6.5% | Common Android tablet; current iPads. |
-| V9 | Tablet, narrow | 601x962 portrait | 2.9% | Android tablets 534–744 px wide (11.8% of tablets) sit between phone and iPad widths. |
+| V9 | Tablet, narrow | 601x962 portrait | 2.9% | Tablets 534–744 px wide (small Android tablets, iPad mini; 11.8% of tablets) sit between phone and full-size iPad widths. |
 
 Minimum supported: 360 px wide on phones and 1280x720 on desktop, unless the product states otherwise. Below the minimum, the layout must not break (no overlapping or unreachable controls, at most scrolling).
 
