@@ -349,9 +349,8 @@ def test_verify_mode_reports_a_botched_resolution(repo: dict, capsys) -> None:
 
 
 def test_verify_mode_refuses_head_not_on_onto(repo: dict, capsys) -> None:
-    old = head(repo)
     move_base(repo)
-    git(repo["work"], "update-ref", "refs/backup/feature/x", old)
+    git(repo["work"], "update-ref", "refs/backup/feature/x", "HEAD~1")
     code, out = run(capsys, repo, "origin/main", "--verify", "refs/backup/feature/x")
     assert code == br.EXIT_UNVERIFIED and "not on" in out
 
@@ -380,11 +379,48 @@ def test_rebase_merges_config_does_not_keep_merges(repo: dict, capsys) -> None:
     assert git(work, "rev-list", "--merges", "origin/main..HEAD") == ""
 
 
+def backup_refs(repo: dict) -> list[str]:
+    out = git(repo["work"], "for-each-ref", "--format=%(refname)", "refs/backup/")
+    return out.split()
+
+
 def test_noop_rerun_after_conflict_points_to_the_backup(repo: dict, capsys) -> None:
     """Rerunning (not --verify) after --continue must not read as a verified rebase."""
     _, backup = conflict_and_continue(repo, "garbage\n")
     git(repo["work"], "branch", "--unset-upstream")
     git(repo["work"], "push", "-q", "origin", "--delete", "feature")
+    refs = backup_refs(repo)
+    for _ in range(2):  # the hint must survive repeated reruns
+        code, out = run(capsys, repo, "origin/main")
+        assert code == 0
+        assert "nothing to rebase" in out
+        assert f"--verify {backup}" in out
+        assert "patch:" not in out and "range-diff:" not in out
+    assert backup_refs(repo) == refs  # no backup of the already-rebased state
+
+
+def test_noop_without_backups_says_nothing_to_rebase(repo: dict, capsys) -> None:
+    git(repo["work"], "switch", "-qc", "fresh", "origin/main")
+    commit(repo["work"], "n.txt", "n\n", "new")
     code, out = run(capsys, repo, "origin/main")
-    assert code == 0
-    assert f"nothing to rebase; verify the earlier rebase with --verify {backup}" in out
+    assert code == 0 and "nothing to rebase" in out and "--verify" not in out
+    assert backup_refs(repo) == []
+
+
+@pytest.mark.parametrize("ref", ["origin/feature", "HEAD", "feature"])
+def test_verify_accepts_only_backup_refs(repo: dict, capsys, ref: str) -> None:
+    move_base(repo)
+    code, out = run(capsys, repo, "origin/main", "--verify", ref)
+    assert code == br.EXIT_REFUSED and "refs/backup/feature/" in out
+
+
+def test_verify_refuses_backup_equal_to_head(repo: dict, capsys) -> None:
+    git(repo["work"], "update-ref", "refs/backup/feature/x", "HEAD")
+    code, out = run(capsys, repo, "origin/main", "--verify", "refs/backup/feature/x")
+    assert code == br.EXIT_REFUSED and "HEAD" in out
+
+
+def test_verify_refuses_other_branch_backup(repo: dict, capsys) -> None:
+    git(repo["work"], "update-ref", "refs/backup/other/x", "HEAD~1")
+    code, out = run(capsys, repo, "origin/main", "--verify", "refs/backup/other/x")
+    assert code == br.EXIT_REFUSED

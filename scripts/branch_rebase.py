@@ -10,8 +10,11 @@ checked out at PATH after saving a backup ref, then prints old/new HEAD, a
 range-diff summary, whether the net patch is unchanged, the live remote SHA to
 use as the push lease, and the optional test command's result. Never pushes;
 force-push approval rules are unchanged (git-and-github Safety Rule 2).
-After a conflict is resolved and continued, ``--verify BACKUP`` (printed on
-conflict) reports HEAD against the backup without rebasing.
+When HEAD already contains ONTO (no OLD_BASE) it only says "nothing to
+rebase", naming the newest backup not contained in HEAD. After a conflict is
+resolved and continued, ``--verify BACKUP`` (printed on conflict; a
+``refs/backup/<branch>/`` ref other than HEAD) reports HEAD against the backup
+without rebasing.
 
 Refuses before touching history: base branches, detached HEAD, an operation in
 progress, tracked changes, an OLD_BASE that is not a strict ancestor of HEAD,
@@ -298,7 +301,7 @@ def parse_args(argv: list) -> argparse.Namespace:
     p.add_argument(
         "--verify",
         metavar="BACKUP",
-        help="no rebase: report HEAD against the pre-rebase BACKUP ref",
+        help="no rebase: report HEAD against BACKUP (a refs/backup/<branch>/ ref)",
     )
     p.add_argument(
         "--assume-not-stacked",
@@ -357,6 +360,16 @@ def lease_line(lease: str) -> str:
     return f"lease: {lease} (remote tip before rebase; force-push approval rules unchanged)"
 
 
+def nothing_to_rebase(cwd: str, branch: str, onto: str, head: str) -> int:
+    """HEAD already contains ONTO: no backup, no rebase, no self-comparison."""
+    earlier = next(
+        (b for b in backups(cwd, branch) if not is_ancestor(cwd, b, head)), None
+    )
+    hint = f"; verify an earlier rebase with --verify {earlier}" if earlier else ""
+    print(f"nothing to rebase: HEAD {head[:12]} already contains {onto}{hint}")
+    return EXIT_OK
+
+
 def main(argv: Optional[list] = None, gh: Gh = run_gh) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     try:
@@ -367,7 +380,14 @@ def main(argv: Optional[list] = None, gh: Gh = run_gh) -> int:
             branch = try_git(cwd, "symbolic-ref", "--quiet", "--short", "HEAD")
             if not branch:
                 raise Refused("detached HEAD: check out the feature branch")
+            full = try_git(cwd, "rev-parse", "--symbolic-full-name", args.verify) or ""
+            if not full.startswith(f"refs/backup/{branch}/"):
+                raise Refused(
+                    f"--verify needs a refs/backup/{branch}/ ref, got {args.verify}"
+                )
             old = resolve(cwd, args.verify)
+            if old == git(cwd, "rev-parse", "HEAD").strip():
+                raise Refused(f"{args.verify} equals HEAD: nothing to verify")
         else:
             branch = check_preconditions(args, cwd, gh)
             if args.fetch:
@@ -383,7 +403,8 @@ def main(argv: Optional[list] = None, gh: Gh = run_gh) -> int:
         lease = remote_lease(cwd, branch, (old, new), args.timeout)
         if args.verify:
             return report(cwd, onto, old_base, old, lease)
-        earlier = backups(cwd, branch)
+        if not old_base and is_ancestor(cwd, onto, old):
+            return nothing_to_rebase(cwd, branch, args.onto, old)
         ref = backup(cwd, branch, old)
     except (Refused, GitError) as exc:
         print(f"REFUSED: {exc}")
@@ -409,11 +430,6 @@ def main(argv: Optional[list] = None, gh: Gh = run_gh) -> int:
         )
         return EXIT_REFUSED
     print(f"rebased {branch} onto {args.onto}")
-    if earlier and not old_base and is_ancestor(cwd, onto, old):
-        print(
-            f"HEAD was already on {args.onto}: nothing to rebase; "
-            f"verify the earlier rebase with --verify {earlier[0]}"
-        )
     code = report(cwd, onto, old_base, old, lease)
     if code == EXIT_OK and args.test:
         ok, lines = run_test(cwd, args.test)
