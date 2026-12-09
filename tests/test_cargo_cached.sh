@@ -120,6 +120,7 @@ unset CLAUDIUS_TARGET_PREFIX
 unset CLAUDIUS_MAX_PARALLEL_BUILDS   # K48 asserts the built-in default cap
 unset CLAUDIUS_BUILD_SLOT_WAIT_SECONDS
 unset CLAUDIUS_CARGO_TIMEOUT_SECONDS   # built-in default (1 h) for every other case
+export TMPDIR="$WORK/tmp"; mkdir -p "$TMPDIR"   # run-timer state dirs stay in $WORK
 export CLAUDIUS_MIN_FREE_GB=0   # the real disk must not decide; K80-K82 stub df
 COUNTER="$WORK/counter"; echo 0 > "$COUNTER"; export COUNTER
 # Fixed "canonical" target dir the stub reports for `cargo metadata` — the wrapper
@@ -170,14 +171,7 @@ n=$(cat "$COUNTER" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$COUNTER"
 echo "STUB CARGO INVOCATION $n: $*"
 echo "STUB_TGT=${CARGO_TARGET_DIR:-}"           # what the wrapper auto-derived/kept
 echo "STUB_SCC_BASEDIRS=${SCCACHE_BASEDIRS:-}"  # what the wrapper set for sccache
-if [ -n "${STUB_WRAPPER_PID_FILE:-}" ]; then
-  wrapper_pid=$PPID
-  # Under the run timer the chain is cargo <- timeout <- relay subshell <- wrapper.
-  if [ "$(cat "/proc/$wrapper_pid/comm" 2>/dev/null)" = timeout ]; then
-    for _ in 1 2; do wrapper_pid=$(cut -d' ' -f4 "/proc/$wrapper_pid/stat"); done
-  fi
-  printf '%s\n' "$wrapper_pid" > "$STUB_WRAPPER_PID_FILE"
-fi
+if [ -n "${STUB_WRAPPER_PID_FILE:-}" ]; then printf '%s\n' "$PPID" > "$STUB_WRAPPER_PID_FILE"; fi
 mark START
 if [ -n "${STUB_GATE:-}" ]; then
   for ((i = 0; i < 400; i++)); do
@@ -185,8 +179,11 @@ if [ -n "${STUB_GATE:-}" ]; then
     sleep 0.05
   done
 fi
-# Same-group children for the timeout cases; the stubborn one ignores TERM.
-if [ -n "${STUB_CHILD_PID:-}" ]; then sleep 300 & echo "$!" > "$STUB_CHILD_PID"; fi
+# Same-group children for the timeout and signal cases; the stubborn one ignores
+# TERM. Async children of this script would ignore INT/QUIT, unlike Cargo's.
+if [ -n "${STUB_CHILD_PID:-}" ]; then
+  env --default-signal=INT,QUIT sleep 300 & echo "$!" > "$STUB_CHILD_PID"
+fi
 if [ -n "${STUB_STUBBORN_PID:-}" ]; then
   bash -c 'trap "" TERM; echo "$$" > "$1"; exec sleep 300' _ "$STUB_STUBBORN_PID" &
 fi
@@ -875,7 +872,7 @@ EOF
 chmod +x "$K40TIMEOUTDIR/timeout"
 METADATA_COUNTER="$WORK/metadata-counter-k40"; echo 0 > "$METADATA_COUNTER"
 BEFORE=$(counter)
-OUT=$( cd "$REPO" && CLAUDIUS_CACHE_DIR="$K40CACHE" CLAUDIUS_FORCE=1 CLAUDIUS_CARGO_TIMEOUT_SECONDS=0 \
+OUT=$( cd "$REPO" && CLAUDIUS_CACHE_DIR="$K40CACHE" CLAUDIUS_FORCE=1 \
        METADATA_COUNTER="$METADATA_COUNTER" \
        env PATH="$K40TIMEOUTDIR:$STUBDIR:$PATH" "$BASHBIN" "$WRAPPER" build 2>&1 ); RC=$?
 AFTER=$(counter)
@@ -1477,10 +1474,10 @@ mkrepo() {  # $1=dir: fresh repo with one commit
     && git -C "$1" add -A && git -C "$1" commit -qm init
 }
 last_record() { tail -1 "$1/ledger/records.jsonl"; }
-run_in() {  # $1=dir $2=cache dir, rest=args; stdout+stderr in OUT
+run_in() {  # $1=dir $2=cache dir, rest=args; stdout+stderr in OUT. Env prefixes pass through.
   local dir="$1" cache="$2"; shift 2
-  OUT=$(cd "$dir" && CLAUDIUS_FORCE=0 CLAUDIUS_CACHE_DIR="$cache" env PATH="$STUBDIR:$PATH" \
-        "$BASHBIN" "$WRAPPER" "$@" 2>&1); RC=$?
+  OUT=$(cd "$dir" && CLAUDIUS_FORCE="${CLAUDIUS_FORCE:-0}" CLAUDIUS_CACHE_DIR="$cache" env PATH="$STUBDIR:$PATH" \
+        timeout -k 1 120 "$BASHBIN" "$WRAPPER" "$@" 2>&1); RC=$?
 }
 
 echo "=== K67: a dirty run records its tree, dirty:true and the parent head ==="
@@ -1509,8 +1506,7 @@ else
 fi
 
 echo "=== K69: a clean run records dirty:false and the HEAD tree ==="
-OUT=$(cd "$TREPO" && CLAUDIUS_FORCE=1 CLAUDIUS_CACHE_DIR="$TCACHE" env PATH="$STUBDIR:$PATH" \
-      "$BASHBIN" "$WRAPPER" test --k67 2>&1)
+CLAUDIUS_FORCE=1 run_in "$TREPO" "$TCACHE" test --k67
 rec=$(last_record "$TCACHE")
 if [ "$(jq -r .dirty <<<"$rec")" = false ] && [ "$(jq -r .tree <<<"$rec")" = "$committed_tree" ] \
    && [ "$(jq -r .head <<<"$rec")" = "$(git -C "$TREPO" rev-parse HEAD)" ]; then
@@ -1583,8 +1579,7 @@ NGCACHE="$WORK/cache-nogit"; NGLOCKS="$WORK/locks-nogit"
 exp_tgt="$STUB_TARGET_DIR/claudius-checkouts/$(printf '%s' "$EXPORT" | sha256sum | cut -c1-16)"
 run_nogit() {  # $1=dir, rest=args
   local dir="$1"; shift
-  OUT=$(cd "$dir" && CLAUDIUS_FORCE=0 CLAUDIUS_CACHE_DIR="$NGCACHE" CLAUDIUS_BUILD_LOCK_DIR="$NGLOCKS" \
-        STUB_LOCATE="$EXPORT/Cargo.toml" env PATH="$STUBDIR:$PATH" "$BASHBIN" "$WRAPPER" "$@" 2>&1); RC=$?
+  CLAUDIUS_BUILD_LOCK_DIR="$NGLOCKS" STUB_LOCATE="$EXPORT/Cargo.toml" run_in "$dir" "$NGCACHE" "$@"
 }
 
 echo "=== K74: a non-git workspace is isolated per workspace root and never ledgered ==="
@@ -1623,7 +1618,7 @@ done
 if (( k76_ok )) && [ ! -e "$PCACHE/ledger/records.jsonl" ] && ! ls "$PLOCKS"/build-slot-*.lock >/dev/null 2>&1; then
   ok "K76 metadata is pure JSON with the isolated target; no framing, record or slot"
 else
-  bad "K76 (records=$(cat "$PCACHE/ledger/records.jsonl" 2>/dev/null | wc -l) slots=$(ls "$PLOCKS" 2>/dev/null))"
+  bad "K76 (records=$(wc -l 2>/dev/null < "$PCACHE/ledger/records.jsonl") slots=$(ls "$PLOCKS" 2>/dev/null))"
 fi
 
 # --- Fake-green guard for clippy ---------------------------------------------
@@ -1639,10 +1634,8 @@ fi
 
 echo "=== K78: a fast clippy in a caller-selected dir gets clippy guidance ==="
 bust k78
-OUT=$(cd "$REPO" && CARGO_TARGET_DIR="$WORK/k78-target" CLAUDIUS_FORCE=0 env PATH="$STUBDIR:$PATH" \
-      "$BASHBIN" "$WRAPPER" clippy --k78 2>&1)
-OUT2=$(cd "$REPO" && CARGO_TARGET_DIR="$WORK/k78-target" CLAUDIUS_FORCE=0 env PATH="$STUBDIR:$PATH" \
-      "$BASHBIN" "$WRAPPER" clippy --k78 2>&1)
+CARGO_TARGET_DIR="$WORK/k78-target" run_in "$REPO" "$CLAUDIUS_CACHE_DIR" clippy --k78; OUT1=$OUT
+CARGO_TARGET_DIR="$WORK/k78-target" run_in "$REPO" "$CLAUDIUS_CACHE_DIR" clippy --k78; OUT2=$OUT; OUT=$OUT1
 if grep -q "$WARN" <<<"$OUT" && grep -q "Checking" <<<"$OUT" && ! grep -q "test names" <<<"$OUT" \
    && grep -q "CACHED FAKE-GREEN" <<<"$OUT2" && grep -q "Checking" <<<"$OUT2" && ! grep -q "test names" <<<"$OUT2"; then
   ok "K78 clippy fake-green banner (live and replayed) names Checking lines, not test names"
@@ -1653,14 +1646,10 @@ fi
 echo "=== K79: failed runs are never recorded or replayed; passes still replay ==="
 FCACHE="$WORK/cache-fail"
 BEFORE=$(counter)
-OUT=$(cd "$REPO" && CLAUDIUS_CACHE_DIR="$FCACHE" STUB_RC=101 CLAUDIUS_FORCE=0 env PATH="$STUBDIR:$PATH" \
-      "$BASHBIN" "$WRAPPER" test --k79 2>&1); RC1=$?
-OUT2=$(cd "$REPO" && CLAUDIUS_CACHE_DIR="$FCACHE" STUB_RC=101 CLAUDIUS_FORCE=0 env PATH="$STUBDIR:$PATH" \
-       "$BASHBIN" "$WRAPPER" test --k79 2>&1); RC2=$?
-OUT3=$(cd "$REPO" && CLAUDIUS_CACHE_DIR="$FCACHE" CLAUDIUS_FORCE=0 env PATH="$STUBDIR:$PATH" \
-       "$BASHBIN" "$WRAPPER" test --k79 2>&1); RC3=$?
-OUT4=$(cd "$REPO" && CLAUDIUS_CACHE_DIR="$FCACHE" CLAUDIUS_FORCE=0 env PATH="$STUBDIR:$PATH" \
-       "$BASHBIN" "$WRAPPER" test --k79 2>&1); RC4=$?
+STUB_RC=101 run_in "$REPO" "$FCACHE" test --k79; RC1=$RC; OUT1=$OUT
+STUB_RC=101 run_in "$REPO" "$FCACHE" test --k79; RC2=$RC; OUT2=$OUT
+run_in "$REPO" "$FCACHE" test --k79; RC3=$RC
+run_in "$REPO" "$FCACHE" test --k79; RC4=$RC; OUT4=$OUT; OUT=$OUT1
 failed_records=$(jq -s 'map(select(.exit != 0)) | length' "$FCACHE/ledger/records.jsonl" 2>/dev/null)
 if [ "$RC1" = 101 ] && [ "$RC2" = 101 ] && [ "$RC3" = 0 ] && [ "$RC4" = 0 ] \
    && [ "$(counter)" = "$((BEFORE + 3))" ] && ! grep -q "CACHED verification" <<<"$OUT2" \
@@ -1781,9 +1770,8 @@ else
 fi
 
 echo "=== K86: the timeout also bounds unrecorded runs outside git ==="
-OUT=$(cd "$EXPORT" && env PATH="$STUBDIR:$PATH" CLAUDIUS_CACHE_DIR="$TOCACHE" CLAUDIUS_BUILD_LOCK_DIR="$TOLOCKS" \
-      STUB_LOCATE="$EXPORT/Cargo.toml" CLAUDIUS_CARGO_TIMEOUT_SECONDS=1 STUB_SLEEP=60 \
-      timeout -k 1 30 "$BASHBIN" "$WRAPPER" test --k86 2>&1); RC=$?
+CLAUDIUS_BUILD_LOCK_DIR="$TOLOCKS" STUB_LOCATE="$EXPORT/Cargo.toml" CLAUDIUS_CARGO_TIMEOUT_SECONDS=1 \
+  STUB_SLEEP=60 run_in "$EXPORT" "$TOCACHE" test --k86
 if [ "$RC" = 124 ] && grep -q "CLAUDIUS_CARGO_TIMEOUT_SECONDS=1" <<<"$OUT"; then
   ok "K86 non-git run stopped with exit 124 and the knob named"
 else
@@ -1818,12 +1806,12 @@ else
   bad "K88 (counter=$(counter) before=$BEFORE out='${OUT//$'\n'/ }')"
 fi
 
-# Runs the wrapper as its own process-group leader with default INT/HUP and
+# Runs the wrapper as its own process-group leader with default INT/HUP/QUIT and
 # sends $1 to that group once Cargo's child exists. Sets RC and K_CHILD.
 group_signal_run() {  # $1=signal $2=label
   local sig="$1" label="$2" wpid job i
   K_CHILD="$WORK/$label-child"; rm -f "$K_CHILD" "$WORK/$label-wrapper"
-  ( cd "$REPO" && exec setsid env --default-signal=INT,HUP PATH="$STUBDIR:$PATH" \
+  ( cd "$REPO" && exec setsid env --default-signal=INT,HUP,QUIT PATH="$STUBDIR:$PATH" \
       CLAUDIUS_CACHE_DIR="$WORK/cache-$label" CLAUDIUS_BUILD_LOCK_DIR="$WORK/locks-$label" \
       CLAUDIUS_FORCE=1 STUB_SLEEP=30 STUB_CHILD_PID="$K_CHILD" \
       STUB_WRAPPER_PID_FILE="$WORK/$label-wrapper" "$BASHBIN" "$WRAPPER" test "--$label" ) \
@@ -1907,7 +1895,7 @@ else
 fi
 
 echo "=== K94: introspection runs plain cargo when isolation cannot be established ==="
-OUT=$(cd "$REPO" && STUB_NO_METADATA=1 env PATH="$STUBDIR:$PATH" "$BASHBIN" "$WRAPPER" verify-project 2>&1); RC=$?
+STUB_NO_METADATA=1 run_in "$REPO" "$CLAUDIUS_CACHE_DIR" verify-project
 if [ "$RC" = 0 ] && grep -q "STUB CARGO INVOCATION" <<<"$OUT" && ! grep -q "cannot establish" <<<"$OUT"; then
   ok "K94 verify-project reached cargo despite the isolation failure"
 else

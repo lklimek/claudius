@@ -11,11 +11,11 @@
 # Git state and isolation follow --manifest-path when given, else $PWD.
 #
 # Cache infrastructure failures (missing jq, no flock) fail open to plain cargo.
-# Outside a git checkout, or when the tree cannot be hashed, cargo still runs
-# isolated and capped but unrecorded. Introspection subcommands (metadata, tree,
-# ...) bypass the ledger so their stdout stays machine-readable. Auto-isolation
-# setup fails closed because a shared target dir can make cargo report stale
-# artifacts as fresh under concurrent checkouts.
+# Outside a git checkout, with a dirty submodule, or when the tree cannot be
+# hashed, cargo still runs isolated and capped but unrecorded. Introspection
+# subcommands (metadata, tree, ...) bypass the ledger so their stdout stays
+# machine-readable. Auto-isolation setup fails closed because a shared target
+# dir can make cargo report stale artifacts as fresh under concurrent checkouts.
 #
 # Ledger location is portable — NEVER hardcoded. A user who wants it elsewhere
 # (e.g. a big disk) sets CLAUDIUS_CACHE_DIR; otherwise it follows the XDG cache.
@@ -30,7 +30,8 @@
 # running Cargo when the target dir's filesystem has less free space.
 # CLAUDIUS_CARGO_TIMEOUT_SECONDS (default 3600, 0 = off) bounds Cargo's own run
 # time (slot waits excluded); on expiry its process tree gets TERM, then KILL,
-# and the wrapper exits 124 without recording.
+# and the wrapper exits 124 without recording. Cargo stays in the caller's
+# process group, so the caller's signals reach it as without a timer.
 set -uo pipefail
 
 # A spawned agent's Bash tool can start with a PATH that omits ~/.cargo/bin
@@ -74,17 +75,28 @@ command -v jq >/dev/null 2>&1 || exec cargo "$@"
 # record in the ledger (cross-command replay poisoning). Fail open instead.
 command -v sha256sum >/dev/null 2>&1 || exec cargo "$@"
 
+# Introspection output is machine-read and builds nothing: it bypasses the
+# ledger, framing and build slot (see the pass-through below).
+introspection=0
+case "$subcommand" in
+  metadata|locate-project|pkgid|read-manifest|tree|verify-project) introspection=1 ;;
+esac
+
 # --manifest-path picks the workspace regardless of $PWD, so git state, the key
-# and the isolated target dir must follow the manifest's directory.
+# and the isolated target dir must follow the manifest's directory. An explicit
+# --target-dir is captured here too; replay identity depends on who chose it.
 anchor_dir=$PWD
 manifest_path=""
 manifest_args=()
+cli_target_dir=""
 cli_args=("$@")
 for ((arg_index = 0; arg_index < ${#cli_args[@]}; arg_index++)); do
   case "${cli_args[arg_index]}" in
     --) break ;;
-    --manifest-path) manifest_path="${cli_args[arg_index + 1]:-}"; break ;;
-    --manifest-path=*) manifest_path="${cli_args[arg_index]#--manifest-path=}"; break ;;
+    --manifest-path) manifest_path="${cli_args[arg_index + 1]:-}" ;;
+    --manifest-path=*) manifest_path="${cli_args[arg_index]#--manifest-path=}" ;;
+    --target-dir) cli_target_dir="${cli_args[arg_index + 1]:-}" ;;
+    --target-dir=*) cli_target_dir="${cli_args[arg_index]#--target-dir=}" ;;
   esac
 done
 if [[ -n "$manifest_path" ]]; then
@@ -134,27 +146,8 @@ if (( ledger )) && ! prepare_ledger; then
   echo "claudius: ledger unavailable at $primary_ledger_dir (not writable); using workspace-local ledger $LEDGER_DIR" >&2
 fi
 
-# Capture an explicit CARGO_TARGET_DIR or --target-dir before auto-derivation;
-# replay identity and diagnostics depend on who selected the target directory.
-caller_target_dir="${CARGO_TARGET_DIR:-}"
-cli_target_dir=""
-for ((arg_index = 0; arg_index < ${#cli_args[@]}; arg_index++)); do
-  case "${cli_args[arg_index]}" in
-    --) break ;;
-    --target-dir)
-      if (( arg_index + 1 < ${#cli_args[@]} )); then
-        caller_target_dir="${cli_args[arg_index + 1]}"
-        cli_target_dir="$caller_target_dir"
-      fi
-      break
-      ;;
-    --target-dir=*)
-      caller_target_dir="${cli_args[arg_index]#--target-dir=}"
-      cli_target_dir="$caller_target_dir"
-      break
-      ;;
-  esac
-done
+# Capture an explicit CARGO_TARGET_DIR or --target-dir before auto-derivation.
+caller_target_dir="${cli_target_dir:-${CARGO_TARGET_DIR:-}}"
 auto_isolated=0
 
 # --- Structural per-checkout target-dir isolation ---------------------------
@@ -184,6 +177,14 @@ resolve_target_root() {
   target_root="${canonical%/}/claudius-checkouts"
 }
 
+isolation_failed() {  # $1=reason
+  # Introspection builds nothing: let cargo report its own error (e.g. a broken
+  # manifest) instead of this one.
+  (( introspection )) && exec cargo "${cli_args[@]}"
+  echo "claudius: ERROR: cannot establish per-checkout isolation: $1; refusing to use cargo's shared/default target dir" >&2
+  exit 1
+}
+
 if [[ -z "$caller_target_dir" ]]; then
   if [[ -n "${CLAUDIUS_TARGET_PREFIX:-}" ]]; then
     target_root="${CLAUDIUS_TARGET_PREFIX%/}"
@@ -191,30 +192,22 @@ if [[ -z "$caller_target_dir" ]]; then
     # Resolve cargo's true default before setting our override. Cargo metadata
     # can block on its internal locks, so retry once with a longer timeout.
     if ! resolve_target_root 3 && ! resolve_target_root 15; then
-      echo "claudius: ERROR: cannot establish per-checkout isolation: cargo metadata failed after 2 attempts (timeouts: 3s, 15s); refusing to use cargo's shared/default target dir" >&2
-      exit 1
+      isolation_failed "cargo metadata failed after 2 attempts (timeouts: 3s, 15s)"
     fi
   else
-    echo "claudius: ERROR: cannot establish per-checkout isolation: timeout unavailable; refusing to use cargo's shared/default target dir" >&2
-    exit 1
+    isolation_failed "timeout unavailable"
   fi
 
   tl_hash=$(printf '%s' "$checkout_root" | sha256sum | cut -c1-16)
   derived="${target_root%/}/$tl_hash"
-  if ! mkdir -p "$derived" 2>/dev/null; then
-    echo "claudius: ERROR: cannot establish per-checkout isolation: could not create $derived; refusing to use cargo's shared/default target dir" >&2
-    exit 1
-  fi
+  mkdir -p "$derived" 2>/dev/null || isolation_failed "could not create $derived"
   export CARGO_TARGET_DIR="$derived"
   auto_isolated=1
 fi
 effective_target_dir="${cli_target_dir:-${CARGO_TARGET_DIR:-}}"
 
-# Introspection output is machine-read: plain cargo with the isolated target dir
-# exported (so metadata reports it), no ledger, framing or build slot.
-case "$subcommand" in
-  metadata|locate-project|pkgid|read-manifest|tree|verify-project) exec cargo "$@" ;;
-esac
+# The isolated target dir is exported, so metadata reports it.
+(( introspection )) && exec cargo "$@"
 
 normalize_cargo_command() {
   local out="cargo"
@@ -229,8 +222,10 @@ cmd_norm=$(normalize_cargo_command "$@")
 # --- Cache key: everything that determines the result ----------------------
 # Git tree OID of the working tree as the build sees it: the index plus modified,
 # deleted and untracked non-ignored files, hashed into a scratch copy of the index
-# (the copy keeps stat data, so only changed files are rehashed). --info-only and
-# --missing-ok store no blobs; write-tree adds only small tree objects.
+# (the copy keeps stat data and mtime, so only changed files are rehashed and
+# racy entries stay racy). Listing and hashing both use the copy, so a concurrent
+# `git add` cannot mix two index states. --info-only and --missing-ok store no
+# blobs; write-tree adds only small tree objects.
 # The workspace-local ledger is generated output and must not invalidate its own
 # replay key when the invoking repository does not ignore it.
 worktree_tree() {
@@ -238,14 +233,34 @@ worktree_tree() {
   [[ "$index" == /* ]] || index="$PWD/$index"
   real=$(git -C "$checkout_root" rev-parse --git-path index 2>/dev/null) || return 1
   [[ "$real" == /* ]] || real="$checkout_root/$real"
-  if [[ -f "$real" ]]; then cat -- "$real" > "$index" 2>/dev/null || { rm -f -- "$index"; return 1; }; fi
-  tree=$(git -C "$checkout_root" ls-files -z -m -o --exclude-standard --exclude='/.claudius-ledger/' 2>/dev/null \
+  if [[ -f "$real" ]]; then
+    { cat -- "$real" > "$index" && touch -r "$real" -- "$index"; } 2>/dev/null || { rm -f -- "$index"; return 1; }
+  fi
+  tree=$(GIT_INDEX_FILE="$index" git -C "$checkout_root" ls-files -z -m -o --exclude-standard --exclude='/.claudius-ledger/' 2>/dev/null \
     | GIT_INDEX_FILE="$index" git -C "$checkout_root" update-index -z --add --remove --info-only --stdin 2>/dev/null \
     && GIT_INDEX_FILE="$index" git -C "$checkout_root" write-tree --missing-ok 2>/dev/null)
   rc=$?
   rm -f -- "$index" "$index.lock"
   (( rc == 0 )) && [[ -n "$tree" ]] || return 1
   printf '%s' "$tree"
+}
+
+# Cargo reads .cargo/config{,.toml} from the cwd and each parent (not from the
+# --manifest-path dir) plus $CARGO_HOME; files outside the tree are hashed here.
+cargo_config_hash() {
+  local dir=$PWD f
+  {
+    while :; do
+      for f in "$dir/.cargo/config.toml" "$dir/.cargo/config"; do
+        [[ -f "$f" ]] && printf '%s\n' "$f" && cat -- "$f"
+      done
+      [[ "$dir" == / ]] && break
+      dir=${dir%/*}; dir=${dir:-/}
+    done
+    for f in "${CARGO_HOME:-$HOME/.cargo}/config.toml" "${CARGO_HOME:-$HOME/.cargo}/config"; do
+      [[ -f "$f" ]] && printf '%s\n' "$f" && cat -- "$f"
+    done
+  } 2>/dev/null | sha256sum | cut -d' ' -f1
 }
 
 compute_key() {
@@ -255,17 +270,18 @@ compute_key() {
   head_tree=$(git -C "$checkout_root" rev-parse -q --verify 'HEAD^{tree}' 2>/dev/null) || head_tree=""
   dirty=true
   [[ -n "$head_tree" && "$head_tree" == "$tree_oid" ]] && dirty=false
+  # Build and test-runner settings count (CARGO_*, RUST*, NEXTEST_*); names that
+  # look like secrets do not, so a rotated registry token keeps the key.
   # The selected target dir's role in the key depends on who set it:
   #  - Auto-derived (caller left it unset): pure path noise. The checkout root is
   #    keyed independently, so EXCLUDE the wrapper-derived target dir.
   #  - Caller-selected explicitly: a verdict input. The environment spelling is
   #    included here; the CLI spelling remains in cmd_norm below. Two different
-  #    explicit dirs must NOT cross-replay. Every other CARGO_* var always counts.
-  if [[ -n "$caller_target_dir" ]]; then
-    env_hash=$(env | grep -E '^(RUSTFLAGS|RUSTDOCFLAGS|CARGO_)' | sort | sha256sum | cut -d' ' -f1)
-  else
-    env_hash=$(env | grep -E '^(RUSTFLAGS|RUSTDOCFLAGS|CARGO_)' | grep -v '^CARGO_TARGET_DIR=' | sort | sha256sum | cut -d' ' -f1)
-  fi
+  #    explicit dirs must NOT cross-replay.
+  local skip_env='^[^=]*(TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|PRIVATE_KEY|API_KEY)[^=]*='
+  [[ -n "$caller_target_dir" ]] || skip_env="$skip_env|^CARGO_TARGET_DIR="
+  env_hash=$(env | grep -E '^(RUSTFLAGS|RUSTDOCFLAGS|RUSTC_|RUST_|CARGO_|NEXTEST_)' | grep -vE "$skip_env" \
+    | sort | sha256sum | cut -d' ' -f1)
   toolchain=$(rustc -V 2>/dev/null || echo unknown)
   # Checkout-relative invocation dir: `cargo test` without `-p` scopes to the
   # cwd's workspace member (or the manifest's dir), so the same command string
@@ -273,16 +289,31 @@ compute_key() {
   rel_dir=$(git -C "$anchor_dir" rev-parse --show-prefix 2>/dev/null)
   checkout_id=$(printf '%s' "$checkout_root" | sha256sum | cut -d' ' -f1)
   [[ -n "$checkout_id" ]] || return 1
-  key=$(printf '%s' "$tree_oid:$toolchain:$env_hash:$checkout_id:$rel_dir:$cmd_norm" \
+  config_hash=$(cargo_config_hash)
+  key=$(printf '%s' "$tree_oid:$toolchain:$env_hash:$config_hash:$checkout_id:$rel_dir:$cmd_norm" \
         | sha256sum | cut -c1-32)
   # Belt-and-braces: an empty key (e.g. a hashing tool failed silently above)
   # must never be looked up or recorded — it would alias every other empty key.
   [[ -n "$key" ]]
 }
 
+# The tree records a submodule's commit, not its working tree. Run unrecorded
+# while a submodule has local edits rather than key on partial state.
+dirty_submodule() {
+  local path paths=()
+  while IFS=$'\t' read -r _ path; do paths+=("$path"); done \
+    < <(git -C "$checkout_root" ls-files -s 2>/dev/null | grep '^160000 ')
+  (( ${#paths[@]} )) || return 1
+  git -C "$checkout_root" status --porcelain=v2 --ignore-submodules=none -- "${paths[@]}" 2>/dev/null \
+    | grep -qE '^[12] .. S(.M.|..U) '
+}
+
 if (( ! ledger )); then
   printf 'claudius: not a git checkout (%s): target dir %s, no ledger replay or record; to verify a commit, use git worktree add --detach\n' \
     "$checkout_root" "${effective_target_dir:-cargo default}" >&2
+elif dirty_submodule; then
+  ledger=0
+  printf 'claudius: a submodule of %s has uncommitted changes the ledger key cannot see; running isolated without ledger replay or record\n' "$checkout_root" >&2
 elif ! compute_key; then
   ledger=0
   printf 'claudius: cannot hash the working tree of %s; running isolated without ledger replay or record\n' "$checkout_root" >&2
@@ -361,7 +392,7 @@ replay_if_hit() {
   (( now - rec_epoch < TTL_HOURS * 3600 )) || return 1
   echo "=== CACHED verification: identical command on identical tree, recorded $ts, exit $rc ==="
   echo "=== $(tree_label "$(jq -r '.tree // empty' <<<"$hit" 2>/dev/null)" \
-    "$(jq -r '.dirty // empty' <<<"$hit" 2>/dev/null)" "$(jq -r '.head // empty' <<<"$hit" 2>/dev/null)") ==="
+    "$(jq -r '.dirty | tostring' <<<"$hit" 2>/dev/null)" "$(jq -r '.head // empty' <<<"$hit" 2>/dev/null)") ==="
   echo "=== Full log: $logf | force a real re-run: CLAUDIUS_FORCE=1 $SELF_CMD ==="
   tail -100 "$logf"
   # Re-surface a fake-green suspicion recorded on the ORIGINAL run — otherwise the
@@ -563,8 +594,6 @@ acquire_build_slot() {
     sleep "$poll_delay" {admission_fd}>&- 9>&-
   done
 }
-# Lock order: per-key, admission, then slot. Replays never enter admission,
-# and the fake-green stopwatch only measures Cargo.
 # --- Low-disk preflight ------------------------------------------------------
 # A full disk breaks every session's builds at once (isolated target dirs grow
 # without bound), so refuse one build instead. Nothing is cleaned up here.
@@ -592,84 +621,124 @@ check_free_space() {
 }
 check_free_space
 
+# Lock order: per-key, admission, then slot. Replays never enter admission,
+# and the fake-green stopwatch only measures Cargo.
 if command -v flock >/dev/null 2>&1; then acquire_build_slot; fi
 
 # --- Whole-run timeout --------------------------------------------------------
-# A hung test holds a build slot forever, so bound Cargo itself (see run_cargo).
+# A hung test holds a build slot forever, so bound Cargo itself. A watchdog in
+# Cargo's own process group (the caller's) does it, so every signal the caller
+# sends that group reaches Cargo exactly as without a timer.
 cargo_timeout_seconds() {
   local t="${CLAUDIUS_CARGO_TIMEOUT_SECONDS:-3600}"
   [[ "$t" =~ ^[0-9]{1,9}$ ]] || t=3600
   printf '%s' "$(( 10#$t ))"
 }
 cargo_timeout=$(cargo_timeout_seconds)
-command -v timeout >/dev/null 2>&1 || cargo_timeout=0
 cargo_kill_grace=10
+timer_dir=""
+if (( cargo_timeout > 0 )); then
+  timer_dir=$(mktemp -d "${TMPDIR:-/tmp}/claudius-timer.XXXXXX" 2>/dev/null) || cargo_timeout=0
+fi
 
-# Sets rc=124 when the timer stopped Cargo: timeout exits 124 after TERM, or 137
-# when its KILL fallback fired. $1=Cargo's exit status, $2=start epoch.
+# Prints $1 and its descendants, skipping the subtree of $2 (the watchdog).
+process_tree() {
+  local -A kids=()
+  local pid ppid child queue=("$1")
+  while read -r pid ppid; do kids[$ppid]+=" $pid"; done < <(ps -A -o pid= -o ppid= 2>/dev/null)
+  while (( ${#queue[@]} )); do
+    pid=${queue[0]}; queue=("${queue[@]:1}")
+    [[ "$pid" == "$2" ]] && continue
+    printf '%s\n' "$pid"
+    for child in ${kids[$pid]:-}; do queue+=("$child"); done
+  done
+}
+
+# Once Cargo outlives the limit: TERM its whole tree, KILL survivors after the
+# grace, and report through $timer_dir/state.
+cargo_watchdog() {  # $1=Cargo's PID
+  local cargo_pid="$1" self=$BASHPID ticks=0 pids=() late=()
+  while (( ticks++ < cargo_timeout )); do
+    sleep 1
+    kill -0 "$cargo_pid" 2>/dev/null || return 0
+  done
+  printf 'stopping\n' > "$timer_dir/state"
+  mapfile -t pids < <(process_tree "$cargo_pid" "$self")
+  kill -TERM "${pids[@]}" 2>/dev/null
+  for (( ticks = 0; ticks < cargo_kill_grace * 5; ticks++ )); do
+    kill -0 "${pids[@]}" 2>/dev/null || break
+    sleep 0.2
+  done
+  mapfile -t late < <(process_tree "$cargo_pid" "$self")
+  kill -KILL "${pids[@]}" "${late[@]}" 2>/dev/null
+  printf 'stopped\n' > "$timer_dir/state"
+}
+
+# Sets rc=124 if the watchdog stopped Cargo, holding the slot until the whole
+# tree is gone.
 finish_timed_run() {
-  if (( cargo_timeout > 0 )) && [[ "$1" == 124 || "$1" == 137 ]] \
-     && (( $(date +%s) - $2 >= cargo_timeout )); then
+  local state="" i
+  [[ -n "$timer_dir" ]] || return 0
+  if [[ -e "$timer_dir/state" ]]; then
+    for (( i = 0; i < (cargo_kill_grace + 5) * 10; i++ )); do
+      { read -r state < "$timer_dir/state"; } 2>/dev/null
+      [[ "$state" == stopped ]] && break
+      sleep 0.1
+    done
     printf 'claudius: Cargo ran past CLAUDIUS_CARGO_TIMEOUT_SECONDS=%s and was stopped (TERM, then KILL after %ss); raise it, or set 0 to disable.\n' \
       "$cargo_timeout" "$cargo_kill_grace" >&2
     rc=124
   fi
+  rm -rf -- "$timer_dir"
+}
+
+# Caller signals arrive after Cargo exits (bash defers traps for a foreground
+# child), so the slot is held until then. Only SIGKILL can leave $timer_dir.
+on_signal() {  # $1=exit status
+  [[ -z "$timer_dir" ]] || rm -rf -- "$timer_dir"
+  exit "$1"
 }
 
 run_cargo() (
   exec 9>&-
   if [[ -n "$build_slot_fd" ]]; then exec {build_slot_fd}>&-; fi
   if [[ -n "$log_fd" ]]; then exec >&"$log_fd" 2>&1 {log_fd}>&-; fi
-  (( cargo_timeout > 0 )) || exec cargo "$@"
-  # timeout leads its own process group: on expiry it TERMs the group, then KILLs
-  # after the grace. Relay the caller's group TERM/INT there (as TERM: async jobs
-  # ignore INT); a TERM to the wrapper alone still leaves Cargo running. `<&0`
-  # keeps stdin, which async jobs would otherwise get as /dev/null.
-  timeout -k "$cargo_kill_grace" "$cargo_timeout" cargo "$@" <&0 &
-  timer=$!
-  trap 'kill -TERM -- "-$timer" 2>/dev/null || kill -TERM "$timer" 2>/dev/null' TERM INT
-  wait "$timer"
-  rc=$?
-  while kill -0 "$timer" 2>/dev/null; do wait "$timer"; rc=$?; done
-  # Some timeout builds KILL only their direct child: sweep the whole group.
-  if (( rc == 124 || rc == 137 )); then kill -KILL -- "-$timer" 2>/dev/null; fi
-  exit "$rc"
+  # This subshell becomes Cargo; the watchdog keeps no caller stdio open.
+  cargo_pid=$BASHPID
+  if (( cargo_timeout > 0 )); then cargo_watchdog "$cargo_pid" </dev/null >/dev/null 2>&1 & fi
+  exec cargo "$@"
 )
 
-# Unrecorded run: output goes straight to the caller, nothing is logged or keyed.
-log_fd=""
-if (( ! ledger )); then
-  start=$(date +%s)
-  trap 'exit 143' TERM
-  run_cargo "$@"
-  rc=$?
-  finish_timed_run "$rc" "$start"
-  trap - TERM
-  exit "$rc"
-fi
-
 # --- Miss: run for real, capture full log, record the outcome --------------
-# PID suffix avoids two concurrent identical runs in the same second colliding
-# on one log file (interleaved/corrupted output) when flock is unavailable.
-logf="$LEDGER_DIR/logs/$(date +%Y%m%dT%H%M%S)-$key-$$.log"
-live_log="$logf.live"
-# Descendants can keep stdout open after Cargo exits. Appending to a regular
-# file preserves live logs and lets the wrapper finish without waiting for EOF.
-if ! { exec {log_fd}>>"$live_log"; } 2>/dev/null; then
-  printf 'claudius: ledger log unavailable at %s; running Cargo without recording a verdict\n' "$live_log" >&2
+# Unrecorded runs (no ledger) keep log_fd empty: output goes straight to the
+# caller and the run ends right after Cargo.
+log_fd=""
+if (( ledger )); then
+  # PID suffix avoids two concurrent identical runs in the same second colliding
+  # on one log file (interleaved/corrupted output) when flock is unavailable.
+  logf="$LEDGER_DIR/logs/$(date +%Y%m%dT%H%M%S)-$key-$$.log"
+  live_log="$logf.live"
+  # Descendants can keep stdout open after Cargo exits. Appending to a regular
+  # file preserves live logs and lets the wrapper finish without waiting for EOF.
+  if ! { exec {log_fd}>>"$live_log"; } 2>/dev/null; then
+    printf 'claudius: ledger log unavailable at %s; running Cargo without recording a verdict\n' "$live_log" >&2
+  fi
 fi
 start=$(date +%s)
-# Bash defers a TERM trap while Cargo runs in the foreground. Group TERM
-# reaches Cargo too, while wrapper-only TERM keeps the slot until Cargo exits.
-trap 'exit 143' TERM
+# Bash defers these traps while Cargo runs in the foreground. A group signal
+# reaches Cargo too, while a wrapper-only one keeps the slot until Cargo exits.
+trap 'on_signal 129' HUP
+trap 'on_signal 130' INT
+trap 'on_signal 131' QUIT
+trap 'on_signal 143' TERM
 run_cargo "$@"
 rc=$?
-finish_timed_run "$rc" "$start"
+finish_timed_run
 log_bytes=""
 if [[ -n "$log_fd" ]]; then
   log_bytes=$(stat -c %s -- "$live_log" 2>/dev/null || stat -f %z "$live_log" 2>/dev/null)
 fi
-trap - TERM
+trap - HUP INT QUIT TERM
 if [[ -n "$build_slot_fd" ]]; then exec {build_slot_fd}>&-; fi
 [[ -n "$log_fd" ]] || exit "$rc"
 exec {log_fd}>&-
