@@ -3,7 +3,7 @@
 
 A round is one distinct `commit_id` among submitted reviews by anyone but the PR
 author that are CHANGES_REQUESTED, or COMMENTED with a non-blank body or an inline
-comment that is not a thread reply. Prints the tracking line
+comment that is not a thread reply. Prints
 `review_rounds: <N> @ <head sha>`. Read-only.
 """
 

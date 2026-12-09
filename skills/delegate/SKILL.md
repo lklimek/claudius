@@ -20,7 +20,7 @@ Before sizing or dispatching workers, apply [git-and-github](../git-and-github/S
 5. **Worktree** — code-mutating agents: pre-create it and inject the resolved SHA; never rely on `isolation: "worktree"` (`grand-admiral` § Worktree Isolation).
 6. **Monitoring** — track native worker IDs or external launcher jobs per `grand-admiral` § Recovery → Stall Watchdog.
 7. **Development work?** — brief the goal, acceptance criteria, and supporting context (§ Development-Work Delegation).
-8. **Tracked?** — the unit's state changes needed after compaction, recorded with the work (§ Tracking).
+8. **Tracked?** — the unit's entry and its state changes, recorded with the work (§ Tracking).
 
 **Anti-pattern — file-independence is not spawn-justification.** Four doc-only fixes, each under 20 lines in its own file, got four Opus spawns — the batch belonged to one agent. Independent files justify a separate worktree or commit, NOT automatically a separate agent.
 
@@ -136,7 +136,7 @@ Deep Thought gives read-only advice, not verdicts; it is not a worker tier. When
 
 An in-context checklist dies on compaction — exactly how multi-task work silently drops tasks. Applies to solo, delegated, and multi-agent work alike.
 
-- **In-session**: a plain file outside any git tree and outside anything wipeable (not `/tmp`). One entry per logical unit (dispatch, phase, file group); record only state changes needed after compaction (started, done, blocked, decided), never what git or GitHub already hold. Write each note in the same tool call as the work it records, or as a parallel call in the same message, never in a turn of its own. **After compaction or any context loss re-read it** — never assume the in-context view is complete.
+- **In-session**: a plain file outside any git tree and outside anything wipeable (not `/tmp`). One entry per logical unit (dispatch, phase, file group), written with the plan, before starting; afterwards record only state changes needed after compaction (started, done, blocked, decided), never what git or GitHub already hold. Write each note in the same tool call as the work it records, or as a parallel call in the same message, never in a turn of its own. **After compaction or any context loss re-read it** — never assume the in-context view is complete.
 - **Under a dispatcher**: a session under a dispatcher follows the dispatcher's state rules instead and keeps no tracking file.
 - **Cross-session / cross-project**: `memcan:todo` only for work that must survive a `/clear` or restart, or spans projects. Scope by `project` = repo short name from `git remote get-url origin`; `list_todos(project=<repo>, status="pending")` at session start recovers what a previous session left.
 
