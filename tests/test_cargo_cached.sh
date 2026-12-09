@@ -13,7 +13,7 @@
 #   K6 same cmd, different cwd  -> cache MISS (cwd is part of the key)
 #   K7 real `test` finishing ~0s -> fake-green WARNING, exit code untouched
 #   K8 real `test` past threshold-> no warning (a genuine compile takes time)
-#   K9 replay of a flagged run   -> re-surfaces the fake-green warning (rc kept)
+#   K9 replay of a flagged pass  -> re-surfaces the fake-green warning
 #   K10 fast non-verification cmd-> no warning (guard is test|clippy|nextest only)
 #   K11 --config X before subcmd -> subcommand still detected (was a false-neg)
 #   K12 -C test build            -> no warning (real subcommand is build, not "test")
@@ -21,7 +21,7 @@
 #   K14 threshold 08 (leading 0) -> base-10 parse, guard stays active (was disabled)
 #   K15 threshold 0              -> guard disabled (documented off switch)
 #   K16 threshold non-numeric    -> falls back to the 2s default, still warns
-#   K17 concurrent flock replay  -> 2nd proc blocks, replays (rc kept, no re-run)
+#   K17 concurrent flock replay  -> 2nd proc blocks, replays the pass (no re-run)
 #   K18 arg with metacharacters  -> re-run recipe stays quoted (boundaries kept)
 #   K19 worktree of same repo    -> different auto-derived CARGO_TARGET_DIR
 #   K20 two independent clones    -> different auto-derived CARGO_TARGET_DIR
@@ -56,7 +56,7 @@
 #   K51 flock absent                -> cap skipped, both builds run concurrently
 #   K52 invalid build lock paths    -> refuse to run uncapped, explain why
 #   K53 detached sccache            -> child retains neither wrapper lock
-#   K54 detached nextest child      -> live output and exit status survive, replay works
+#   K54 detached nextest child      -> live output and exit status survive; a pass replays, a failure re-runs
 #   K55 workspace-local ledgers     -> different workspaces share the build cap
 #   K56 build slot contention       -> older waiter runs before a later arrival
 #   K57 wait timeout                -> exit 75, report holder, never run uncapped
@@ -69,6 +69,39 @@
 #   K64 late orphan writes          -> recorded log and replay stay stable
 #   K65 failed log snapshot          -> preserve Cargo verdict without a record
 #   K66 cancelled output capture     -> caller receives EOF while admission stays busy
+#   K67 dirty run                  -> record carries tree, dirty:true, head (parent)
+#   K68 same content committed     -> same key, REPLAY (key is content, not HEAD)
+#   K69 clean run                  -> record dirty:false, tree == HEAD^{tree}
+#   K70 mid-merge edits/revert     -> key follows content; staging keeps the key
+#   K71 --manifest-path A vs B     -> isolation follows the manifest, not $PWD
+#   K72 --manifest-path B changed  -> cache MISS (key follows B's tree)
+#   K73 non-git caller, manifest B -> still ledgered against B (REPLAY)
+#   K74 non-git workspace          -> isolated per workspace root, no ledger, one note
+#   K75 non-git workspace          -> takes a build slot
+#   K76 introspection subcommands  -> plain stdout, isolated target, no ledger/slot
+#   K77 fast clippy, auto-isolated -> not flagged as fake green
+#   K78 fast clippy, explicit dir  -> flagged with clippy guidance, also on replay
+#   K79 failed run                 -> never recorded; identical re-run executes again
+#   K80 low disk, default knob     -> exit 75 before cargo, names the target root
+#   K81 CLAUDIUS_MIN_FREE_GB=0     -> low-disk check off, cargo runs
+#   K82 low disk, cached pass      -> replay and pass-through still work
+#   K83 run over the timeout       -> exit 124, process tree killed, slot freed, no record
+#   K84 slot wait > timeout        -> queueing does not consume the budget
+#   K85 timeout 0 / malformed      -> 0 runs untimed; malformed keeps the default
+#   K86 non-git run over timeout   -> exit 124 as well
+#   K87 clean record replayed      -> banner says clean
+#   K88 submodule edit             -> cache MISS (K88b: non-ASCII submodule path)
+#   K89 caller-group INT           -> interrupt status, not 124
+#   K90 caller-group HUP           -> reaches Cargo's tree
+#   K91 caller-group QUIT/KILL     -> reach Cargo's tree
+#   K92 --manifest-path, cwd config-> caller's .cargo/config is in the key (K92b: symlinked cwd)
+#   K93 NEXTEST_PROFILE / token    -> runner env keyed, secret-looking names not
+#   K94 introspection, no isolation-> plain cargo, its own diagnostic shown
+#   K95 timeout, child forked late -> killed too; slot held through the grace
+#   K96 wrapper SIGKILLed alone    -> orphaned Cargo still stopped at the limit; nothing left
+#   K97 timeout without /proc      -> TERM-ignoring child KILLed after the grace
+#   K98 timeout, setsid daemon     -> daemon survives; in-session children stopped
+#   K99 ps fails on some ticks     -> watchdog keeps timing
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -81,12 +114,25 @@ ok()  { echo -e "  ${GREEN}\xe2\x9c\x93${NC} $1"; pass=$((pass + 1)); }
 bad() { echo -e "  ${RED}\xe2\x9c\x97${NC} $1"; fail=$((fail + 1)); }
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+# Every process this suite starts inherits the marker, including setsid'd ones;
+# reap them all on exit so an aborted run leaves nothing behind.
+export CLAUDIUS_TEST_RUN="$WORK"
+reap_spawned() {
+  local pid pids=()
+  mapfile -t pids < <(grep -lzxF "CLAUDIUS_TEST_RUN=$WORK" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3)
+  for pid in "${pids[@]}"; do [ "$pid" = "$$" ] || kill -KILL "$pid" 2>/dev/null; done
+  return 0
+}
+trap 'reap_spawned; rm -rf "$WORK"' EXIT
+trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 export CLAUDIUS_CACHE_DIR="$WORK/cache"   # ledger lives here, outside the repo
 export CLAUDIUS_BUILD_LOCK_DIR="$WORK/build-locks"
 unset CLAUDIUS_TARGET_PREFIX
 unset CLAUDIUS_MAX_PARALLEL_BUILDS   # K48 asserts the built-in default cap
 unset CLAUDIUS_BUILD_SLOT_WAIT_SECONDS
+unset CLAUDIUS_CARGO_TIMEOUT_SECONDS   # built-in default (1 h) for every other case
+export TMPDIR="$WORK/tmp"; mkdir -p "$TMPDIR"   # run-timer state dirs stay in $WORK
+export CLAUDIUS_MIN_FREE_GB=0   # the real disk must not decide; K80-K82 stub df
 COUNTER="$WORK/counter"; echo 0 > "$COUNTER"; export COUNTER
 # Fixed "canonical" target dir the stub reports for `cargo metadata` — the wrapper
 # derives each checkout's isolated dir UNDER this (see K19-K24).
@@ -110,9 +156,11 @@ if [ "${1:-}" = metadata ]; then
   fi
   [ "${STUB_METADATA_SLEEP:-0}" != 0 ] && sleep "${STUB_METADATA_SLEEP}"
   [ "${STUB_NO_METADATA:-0}" = 1 ] && exit 0   # emit nothing => canonical empty
-  echo "{\"target_directory\":\"${STUB_TARGET_DIR:-$HOME/target}\"}"
+  echo "{\"target_directory\":\"${STUB_TARGET_DIR:-$HOME/target}\",\"env_target\":\"${CARGO_TARGET_DIR:-}\"}"
   exit 0
 fi
+# Workspace-root probe for non-git directories; like metadata, not a real run.
+if [ "${1:-}" = locate-project ]; then echo "${STUB_LOCATE:-$PWD/Cargo.toml}"; exit 0; fi
 # "<START|END> <label> <epoch-ms>" into the shared marker file. flock keeps
 # concurrent writers apart where it exists; K51 deliberately runs without it and
 # relies on O_APPEND atomicity for these short lines.
@@ -142,6 +190,25 @@ if [ -n "${STUB_GATE:-}" ]; then
     sleep 0.05
   done
 fi
+# Same-group children for the timeout and signal cases; the stubborn one ignores
+# TERM. Async children of this script would ignore INT/QUIT, unlike Cargo's.
+if [ -n "${STUB_CARGO_PID:-}" ]; then echo "$$" > "$STUB_CARGO_PID"; fi
+# A TERM handler that forks: the child appears only after the watchdog's TERM.
+if [ -n "${STUB_TERM_FORK_PID:-}" ]; then
+  trap 'sleep 300 & echo "$!" > "$STUB_TERM_FORK_PID"; exit 143' TERM
+fi
+# A daemon in its own session, as sccache's server: it outlives the stub.
+if [ -n "${STUB_DAEMON_PID:-}" ]; then
+  setsid bash -c 'echo "$$" > "$1"; exec sleep 120' _ "$STUB_DAEMON_PID" </dev/null >/dev/null 2>&1 &
+fi
+if [ -n "${STUB_CHILD_PID:-}" ]; then
+  env --default-signal=INT,QUIT sleep 300 & echo "$!" > "$STUB_CHILD_PID"
+fi
+if [ -n "${STUB_STUBBORN_PID:-}" ]; then
+  bash -c 'trap "" TERM; echo "$$" > "$1"; exec sleep 300' _ "$STUB_STUBBORN_PID" &
+fi
+# The run timer's watchdog is Cargo's only child when Cargo starts.
+if [ -n "${STUB_TIMER_FILE:-}" ]; then pgrep -c -P "$$" > "$STUB_TIMER_FILE" 2>/dev/null; fi
 case "${STUB_ORPHAN:-}" in
   sccache) sccache spawn ;;
   nextest)
@@ -290,19 +357,17 @@ else
   bad "K8 (counter=$(counter) rc=$RC out='${OUT//$'\n'/ }')"
 fi
 
-echo "=== K9: replaying a flagged run re-surfaces the warning (rc preserved, no re-run) ==="
+echo "=== K9: replaying a flagged pass re-surfaces the warning (no re-run) ==="
 # The original miss is flagged, so the banner is teed into the log AND the record
 # carries fake_green_suspected — the replay must re-surface it, not launder the
 # suspicion into a clean CACHED line. RED against the old code (which stripped it).
 bust k9
-export STUB_RC=4          # a verdict the replay must reproduce untouched
 run_wrapper 0 test        # miss: fast REAL run -> flagged, banner logged + recorded
-unset STUB_RC
 BEFORE=$(counter)
 run_wrapper 0 test        # hit: replays the flagged record
-if [ "$(counter)" = "$BEFORE" ] && [ "$RC" = "4" ] \
+if [ "$(counter)" = "$BEFORE" ] && [ "$RC" = "0" ] \
    && grep -q "CACHED verification" <<<"$OUT" && grep -q "$WARN" <<<"$OUT"; then
-  ok "K9 replay re-surfaced the fake-green warning, exit 4 preserved, stub not re-run"
+  ok "K9 replay re-surfaced the fake-green warning, stub not re-run"
 else
   bad "K9 (counter=$(counter) rc=$RC out='${OUT//$'\n'/ }')"
 fi
@@ -398,7 +463,7 @@ echo "=== K17: concurrent flock contention -> 2nd process blocks then replays ==
 K17CACHE="$WORK/cache-k17"
 bust k17
 BEFORE=$(counter)
-( cd "$REPO" && CLAUDIUS_CACHE_DIR="$K17CACHE" STUB_SLEEP=3 STUB_RC=6 CLAUDIUS_FORCE=0 \
+( cd "$REPO" && CLAUDIUS_CACHE_DIR="$K17CACHE" STUB_SLEEP=3 CLAUDIUS_FORCE=0 \
     env PATH="$STUBDIR:$PATH" "$BASHBIN" "$WRAPPER" test ) >"$WORK/k17.p1" 2>&1 &
 p1=$!
 sleep 1   # let proc 1 acquire the lock and enter its slow run before proc 2 starts
@@ -406,10 +471,10 @@ OUT=$(cd "$REPO" && CLAUDIUS_CACHE_DIR="$K17CACHE" CLAUDIUS_FORCE=0 \
       env PATH="$STUBDIR:$PATH" "$BASHBIN" "$WRAPPER" test 2>&1); RC=$?
 wait "$p1"
 AFTER=$(counter)
-if [ "$AFTER" = "$((BEFORE + 1))" ] && [ "$RC" = "6" ] \
+if [ "$AFTER" = "$((BEFORE + 1))" ] && [ "$RC" = "0" ] \
    && grep -q "already running" <<<"$OUT" && grep -q "CACHED verification" <<<"$OUT" \
    && ! grep -q "$WARN" <<<"$OUT"; then
-  ok "K17 2nd process waited on the lock then replayed (exit 6, stub ran once, no fake-green warning)"
+  ok "K17 2nd process waited on the lock then replayed (stub ran once, no fake-green warning)"
 else
   bad "K17 (before=$BEFORE after=$AFTER rc=$RC out='${OUT//$'\n'/ }')"
 fi
@@ -1084,7 +1149,7 @@ else
   bad "K53 no detached child (rc=$RC output='${OUT//$'\n'/ }')"
 fi
 
-echo "=== K54: nextest exits and records the verdict while a child holds stdout ==="
+echo "=== K54: nextest exits with its verdict while a child holds stdout ==="
 for verdict in 0 7; do
   ORPHAN_PID_FILE="$WORK/k54-$verdict.pid"
   OUT=$( cd "$REPO" && env PATH="$STUBDIR:$PATH" CLAUDIUS_MAX_PARALLEL_BUILDS=1 CLAUDIUS_FORCE=0 \
@@ -1093,13 +1158,15 @@ for verdict in 0 7; do
   if wait_for_line "$ORPHAN_PID_FILE" '^[0-9][0-9]*$'; then
     orphan_pid=$(cat "$ORPHAN_PID_FILE")
     OUT2=$( cd "$REPO" && env PATH="$STUBDIR:$PATH" CLAUDIUS_MAX_PARALLEL_BUILDS=1 CLAUDIUS_FORCE=0 \
-            timeout -k 1 3 "$BASHBIN" "$WRAPPER" nextest run "--k54-$verdict" 2>&1 ); RC2=$?
+            STUB_RC="$verdict" timeout -k 1 3 "$BASHBIN" "$WRAPPER" nextest run "--k54-$verdict" 2>&1 ); RC2=$?
+    # A pass replays; a failure is never recorded, so it runs again.
+    second="CACHED verification"; [ "$verdict" = 0 ] || second="STUB CARGO INVOCATION"
     OUT3=$( cd "$REPO" && env PATH="$STUBDIR:$PATH" CLAUDIUS_MAX_PARALLEL_BUILDS=1 CLAUDIUS_FORCE=1 \
             STUB_RC="$verdict" timeout -k 1 3 "$BASHBIN" "$WRAPPER" nextest run "--k54-$verdict" 2>&1 ); RC3=$?
     if [ "$RC" = "$verdict" ] && [ "$RC2" = "$verdict" ] && [ "$RC3" = "$verdict" ] \
        && kill -0 "$orphan_pid" 2>/dev/null && grep -q "STUB CARGO INVOCATION" <<<"$OUT" \
-       && grep -q "CACHED verification" <<<"$OUT2" && grep -q "STUB CARGO INVOCATION" <<<"$OUT3"; then
-      ok "K54 nextest exit $verdict recorded, replayed and rebuilt before the orphan exited"
+       && grep -q "$second" <<<"$OUT2" && grep -q "STUB CARGO INVOCATION" <<<"$OUT3"; then
+      ok "K54 nextest exit $verdict kept (second run: $second) and rebuilt before the orphan exited"
     else
       bad "K54 (expected=$verdict first=$RC replay=$RC2 forced=$RC3 first output='${OUT//$'\n'/ }')"
     fi
@@ -1417,6 +1484,569 @@ if (
   ok "K66 captured output closed before the admission lock was released"
 else
   bad "K66 captured output did not return promptly after wrapper TERM"
+fi
+
+# --- Content-derived key and record (working-tree OID) -----------------------
+mkrepo() {  # $1=dir: fresh repo with one commit
+  mkdir -p "$1" && git -C "$1" init -q && git -C "$1" config user.email t@example.com \
+    && git -C "$1" config user.name t && git -C "$1" config core.hooksPath /dev/null \
+    && echo "fn main() {}" > "$1/src.rs" \
+    && git -C "$1" add -A && git -C "$1" commit -qm init
+}
+last_record() { tail -1 "$1/ledger/records.jsonl"; }
+run_in() {  # $1=dir $2=cache dir, rest=args; stdout+stderr in OUT. Env prefixes pass through.
+  local dir="$1" cache="$2"; shift 2
+  OUT=$(cd "$dir" && CLAUDIUS_FORCE="${CLAUDIUS_FORCE:-0}" CLAUDIUS_CACHE_DIR="$cache" env PATH="$STUBDIR:$PATH" \
+        timeout -k 1 120 "$BASHBIN" "$WRAPPER" "$@" 2>&1); RC=$?
+}
+
+echo "=== K67: a dirty run records its tree, dirty:true and the parent head ==="
+TREPO="$WORK/repo-tree"; TCACHE="$WORK/cache-tree"; mkrepo "$TREPO"
+parent=$(git -C "$TREPO" rev-parse HEAD)
+echo "fn main() { changed(); }" > "$TREPO/src.rs"; echo "new" > "$TREPO/added.rs"
+run_in "$TREPO" "$TCACHE" test --k67
+rec=$(last_record "$TCACHE")
+git -C "$TREPO" add -A && git -C "$TREPO" commit -qm change
+committed_tree=$(git -C "$TREPO" rev-parse 'HEAD^{tree}')
+if [ "$(jq -r .dirty <<<"$rec")" = true ] && [ "$(jq -r .head <<<"$rec")" = "$parent" ] \
+   && [ "$(jq -r .tree <<<"$rec")" = "$committed_tree" ] && grep -q "tree $committed_tree" <<<"$OUT"; then
+  ok "K67 dirty record names the tested tree (= later commit's tree), dirty:true, parent head"
+else
+  bad "K67 (rec=$rec committed_tree=$committed_tree out='${OUT//$'\n'/ }')"
+fi
+
+echo "=== K68: committing unchanged content keeps the key (replay, no re-run) ==="
+BEFORE=$(counter)
+run_in "$TREPO" "$TCACHE" test --k67
+if [ "$(counter)" = "$BEFORE" ] && grep -q "CACHED verification" <<<"$OUT" \
+   && grep -q "tree $committed_tree" <<<"$OUT"; then
+  ok "K68 same content after commit replays the dirty run's record"
+else
+  bad "K68 (counter=$(counter) before=$BEFORE out='${OUT//$'\n'/ }')"
+fi
+
+echo "=== K69: a clean run records dirty:false and the HEAD tree ==="
+CLAUDIUS_FORCE=1 run_in "$TREPO" "$TCACHE" test --k67
+rec=$(last_record "$TCACHE")
+if [ "$(jq -r .dirty <<<"$rec")" = false ] && [ "$(jq -r .tree <<<"$rec")" = "$committed_tree" ] \
+   && [ "$(jq -r .head <<<"$rec")" = "$(git -C "$TREPO" rev-parse HEAD)" ]; then
+  ok "K69 clean record: dirty:false, tree == HEAD^{tree}"
+else
+  bad "K69 (rec=$rec)"
+fi
+
+echo "=== K70: mid-merge, the key follows content and staging keeps it ==="
+MREPO="$WORK/repo-merge"; MCACHE="$WORK/cache-merge"; mkrepo "$MREPO"
+(
+  cd "$MREPO" && git checkout -qb other && echo "other" > src.rs && git commit -qam o \
+    && git checkout -q - && echo "ours" > src.rs && git commit -qam m
+  git merge other >/dev/null 2>&1
+  true
+)
+k70() { run_in "$MREPO" "$MCACHE" test --k70; }
+k70; c_conflict=$(counter)
+echo "resolved" > "$MREPO/src.rs"; k70; c_resolved=$(counter)
+echo "broken" > "$MREPO/src.rs"; k70; c_broken=$(counter)
+echo "resolved" > "$MREPO/src.rs"; k70; c_revert=$(counter); out_revert=$OUT
+git -C "$MREPO" add src.rs; k70; c_staged=$(counter)
+if [ "$c_resolved" = "$((c_conflict + 1))" ] && [ "$c_broken" = "$((c_resolved + 1))" ] \
+   && [ "$c_revert" = "$c_broken" ] && [ "$c_staged" = "$c_broken" ] \
+   && grep -q "CACHED verification" <<<"$out_revert"; then
+  ok "K70 conflict edits miss, reverting replays, staging the resolution keeps the key"
+else
+  bad "K70 (counts $c_conflict/$c_resolved/$c_broken/$c_revert/$c_staged out='${out_revert//$'\n'/ }')"
+fi
+
+# --- --manifest-path anchors git state and isolation --------------------------
+MA="$WORK/manifest-a"; MB="$WORK/manifest-b"; MC="$WORK/manifest-caller"; MCACHE2="$WORK/cache-manifest"
+mkrepo "$MA"; mkrepo "$MB"; mkrepo "$MC"
+stub_tgt() { sed -n 's/^STUB_TGT=//p' <<<"$1" | head -1; }
+
+echo "=== K71: --manifest-path from another checkout isolates per manifest checkout ==="
+run_in "$MC" "$MCACHE2" build --manifest-path "$MA/Cargo.toml"; tgt_a=$(stub_tgt "$OUT")
+run_in "$MC" "$MCACHE2" build --manifest-path="$MB/Cargo.toml"; tgt_b=$(stub_tgt "$OUT")
+run_in "$MB" "$MCACHE2" build --k71-own; tgt_b_own=$(stub_tgt "$OUT")
+if [ -n "$tgt_a" ] && [ "$tgt_a" != "$tgt_b" ] && [ "$tgt_b" = "$tgt_b_own" ]; then
+  ok "K71 A and B get their own target dirs; B's matches a build run inside B"
+else
+  bad "K71 (a=$tgt_a b=$tgt_b b_own=$tgt_b_own)"
+fi
+
+echo "=== K72: a change in the manifest's checkout busts the key ==="
+run_in "$MC" "$MCACHE2" test --manifest-path "$MB/Cargo.toml"
+BEFORE=$(counter)
+echo "fn main() { b(); }" > "$MB/src.rs"
+run_in "$MC" "$MCACHE2" test --manifest-path "$MB/Cargo.toml"
+if [ "$(counter)" = "$((BEFORE + 1))" ] && ! grep -q "CACHED verification" <<<"$OUT"; then
+  ok "K72 editing B misses even though the caller's checkout is unchanged"
+else
+  bad "K72 (counter=$(counter) before=$BEFORE out='${OUT//$'\n'/ }')"
+fi
+
+echo "=== K73: a non-git caller still keys a manifest in a checkout ==="
+NGCALLER="$WORK/nogit-caller"; mkdir -p "$NGCALLER"
+BEFORE=$(counter)
+run_in "$NGCALLER" "$MCACHE2" test --manifest-path "$MB/Cargo.toml"
+if [ "$(counter)" = "$BEFORE" ] && grep -q "CACHED verification" <<<"$OUT"; then
+  ok "K73 non-git caller replays B's record (git state follows the manifest)"
+else
+  bad "K73 (counter=$(counter) before=$BEFORE out='${OUT//$'\n'/ }')"
+fi
+
+# --- Non-git workspaces (e.g. git archive exports) ----------------------------
+EXPORT="$WORK/export"; mkdir -p "$EXPORT/member"; EXPORT=$(cd "$EXPORT" && pwd -P)
+NGCACHE="$WORK/cache-nogit"; NGLOCKS="$WORK/locks-nogit"
+exp_tgt="$STUB_TARGET_DIR/claudius-checkouts/$(printf '%s' "$EXPORT" | sha256sum | cut -c1-16)"
+run_nogit() {  # $1=dir, rest=args
+  local dir="$1"; shift
+  CLAUDIUS_BUILD_LOCK_DIR="$NGLOCKS" STUB_LOCATE="$EXPORT/Cargo.toml" run_in "$dir" "$NGCACHE" "$@"
+}
+
+echo "=== K74: a non-git workspace is isolated per workspace root and never ledgered ==="
+BEFORE=$(counter)
+run_nogit "$EXPORT/member" test --k74; tgt1=$(stub_tgt "$OUT"); out1=$OUT
+run_nogit "$EXPORT" test --k74; tgt2=$(stub_tgt "$OUT")
+if [ "$(counter)" = "$((BEFORE + 2))" ] && [ "$tgt1" = "$exp_tgt" ] && [ "$tgt2" = "$exp_tgt" ] \
+   && [ ! -e "$NGCACHE/ledger/records.jsonl" ] && [ "$(grep -c 'not a git checkout' <<<"$out1")" = 1 ] \
+   && ! grep -q "CACHED verification" <<<"$OUT"; then
+  ok "K74 both runs executed in $exp_tgt with no ledger record and one note"
+else
+  bad "K74 (counter=$(counter) before=$BEFORE tgt1=$tgt1 tgt2=$tgt2 want=$exp_tgt out='${out1//$'\n'/ }')"
+fi
+
+echo "=== K75: a non-git workspace build takes a build slot ==="
+if grep -qs "checkout=$EXPORT " "$NGLOCKS"/build-slot-*.lock; then
+  ok "K75 build slot records the non-git workspace"
+else
+  bad "K75 (slots='$(cat "$NGLOCKS"/build-slot-*.lock 2>/dev/null)')"
+fi
+
+# --- Introspection subcommands pass through ----------------------------------
+echo "=== K76: introspection subcommands keep stdout clean, isolated, unrecorded ==="
+PCACHE="$WORK/cache-pass"; PLOCKS="$WORK/locks-pass"
+k76_ok=1
+meta=$(cd "$REPO" && CLAUDIUS_CACHE_DIR="$PCACHE" CLAUDIUS_BUILD_LOCK_DIR="$PLOCKS" \
+       env PATH="$STUBDIR:$PATH" "$BASHBIN" "$WRAPPER" metadata --format-version 1 --no-deps 2>/dev/null)
+if [ "$(wc -l <<<"$meta")" != 1 ] || [[ "$(jq -r .env_target <<<"$meta" 2>/dev/null)" != "$STUB_TARGET_DIR/claudius-checkouts/"* ]]; then
+  k76_ok=0; echo "    metadata stdout: $meta"
+fi
+for sub in locate-project pkgid read-manifest tree verify-project; do
+  out=$(cd "$REPO" && CLAUDIUS_CACHE_DIR="$PCACHE" CLAUDIUS_BUILD_LOCK_DIR="$PLOCKS" \
+        env PATH="$STUBDIR:$PATH" "$BASHBIN" "$WRAPPER" "$sub" 2>/dev/null)
+  if grep -qE '^(===|claudius:|!!!)' <<<"$out"; then k76_ok=0; echo "    $sub stdout: $out"; fi
+done
+if (( k76_ok )) && [ ! -e "$PCACHE/ledger/records.jsonl" ] && ! ls "$PLOCKS"/build-slot-*.lock >/dev/null 2>&1; then
+  ok "K76 metadata is pure JSON with the isolated target; no framing, record or slot"
+else
+  bad "K76 (records=$(wc -l 2>/dev/null < "$PCACHE/ledger/records.jsonl") slots=$(ls "$PLOCKS" 2>/dev/null))"
+fi
+
+# --- Fake-green guard for clippy ---------------------------------------------
+echo "=== K77: a fast auto-isolated clippy is not flagged ==="
+bust k77
+run_wrapper 0 clippy --k77
+rec=$(last_record "$CLAUDIUS_CACHE_DIR")
+if ! grep -q "$WARN" <<<"$OUT" && [ "$(jq -r .fake_green_suspected <<<"$rec")" = false ]; then
+  ok "K77 auto-isolated clippy: no fake-green flag"
+else
+  bad "K77 (rec=$rec out='${OUT//$'\n'/ }')"
+fi
+
+echo "=== K78: a fast clippy in a caller-selected dir gets clippy guidance ==="
+bust k78
+CARGO_TARGET_DIR="$WORK/k78-target" run_in "$REPO" "$CLAUDIUS_CACHE_DIR" clippy --k78; OUT1=$OUT
+CARGO_TARGET_DIR="$WORK/k78-target" run_in "$REPO" "$CLAUDIUS_CACHE_DIR" clippy --k78; OUT2=$OUT; OUT=$OUT1
+if grep -q "$WARN" <<<"$OUT" && grep -q "Checking" <<<"$OUT" && ! grep -q "test names" <<<"$OUT" \
+   && grep -q "CACHED FAKE-GREEN" <<<"$OUT2" && grep -q "Checking" <<<"$OUT2" && ! grep -q "test names" <<<"$OUT2"; then
+  ok "K78 clippy fake-green banner (live and replayed) names Checking lines, not test names"
+else
+  bad "K78 (out='${OUT//$'\n'/ }' replay='${OUT2//$'\n'/ }')"
+fi
+
+echo "=== K79: failed runs are never recorded or replayed; passes still replay ==="
+FCACHE="$WORK/cache-fail"
+BEFORE=$(counter)
+STUB_RC=101 run_in "$REPO" "$FCACHE" test --k79; RC1=$RC; OUT1=$OUT
+STUB_RC=101 run_in "$REPO" "$FCACHE" test --k79; RC2=$RC; OUT2=$OUT
+run_in "$REPO" "$FCACHE" test --k79; RC3=$RC
+run_in "$REPO" "$FCACHE" test --k79; RC4=$RC; OUT4=$OUT; OUT=$OUT1
+failed_records=$(jq -s 'map(select(.exit != 0)) | length' "$FCACHE/ledger/records.jsonl" 2>/dev/null)
+if [ "$RC1" = 101 ] && [ "$RC2" = 101 ] && [ "$RC3" = 0 ] && [ "$RC4" = 0 ] \
+   && [ "$(counter)" = "$((BEFORE + 3))" ] && ! grep -q "CACHED verification" <<<"$OUT2" \
+   && grep -q "not recorded" <<<"$OUT" && grep -q "CACHED verification" <<<"$OUT4" \
+   && [ "$failed_records" = 0 ]; then
+  ok "K79 failures re-ran and left no record; the later pass replayed"
+else
+  bad "K79 (rc=$RC1/$RC2/$RC3/$RC4 counter=$(counter) before=$BEFORE failed_records=$failed_records out2='${OUT2//$'\n'/ }')"
+fi
+
+# --- Low-disk preflight (df stubbed; the real disk never decides) -------------
+DFDIR="$WORK/dfbin"; mkdir -p "$DFDIR"
+cat > "$DFDIR/df" <<'EOF'
+#!/usr/bin/env bash
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+echo "stubfs 1073741824 0 ${STUB_DF_AVAIL_KB:-1073741824} 1% /"
+EOF
+chmod +x "$DFDIR/df"
+DCACHE="$WORK/cache-disk"
+run_disk() {  # $1=available KiB, $2=CLAUDIUS_MIN_FREE_GB ("" = unset), rest=args
+  local avail="$1" min="$2"; shift 2
+  OUT=$(cd "$REPO" && if [ -n "$min" ]; then export CLAUDIUS_MIN_FREE_GB="$min"; else unset CLAUDIUS_MIN_FREE_GB; fi \
+        && CLAUDIUS_CACHE_DIR="$DCACHE" CLAUDIUS_FORCE=0 STUB_DF_AVAIL_KB="$avail" \
+        PATH="$DFDIR:$STUBDIR:$PATH" "$BASHBIN" "$WRAPPER" "$@" 2>&1); RC=$?
+}
+
+echo "=== K80: below the default free-space floor the build is refused ==="
+BEFORE=$(counter)
+run_disk 1048576 "" test --k80     # 1 GiB free, default floor 10 GiB
+if [ "$RC" = 75 ] && [ "$(counter)" = "$BEFORE" ] && grep -q "1 GiB free" <<<"$OUT" \
+   && grep -q "CLAUDIUS_MIN_FREE_GB=10" <<<"$OUT" && grep -q "$STUB_TARGET_DIR/claudius-checkouts" <<<"$OUT" \
+   && ! grep -qs -- "--k80" "$DCACHE/ledger/records.jsonl"; then
+  ok "K80 exit 75 with no cargo run or record; message names free space, floor and target root"
+else
+  bad "K80 (rc=$RC counter=$(counter) before=$BEFORE out='${OUT//$'\n'/ }')"
+fi
+
+echo "=== K81: CLAUDIUS_MIN_FREE_GB=0 turns the check off ==="
+BEFORE=$(counter)
+run_disk 1048576 0 test --k81
+if [ "$RC" = 0 ] && [ "$(counter)" = "$((BEFORE + 1))" ]; then
+  ok "K81 floor 0: cargo ran despite 1 GiB free"
+else
+  bad "K81 (rc=$RC counter=$(counter) before=$BEFORE out='${OUT//$'\n'/ }')"
+fi
+
+echo "=== K82: a cached pass and pass-through subcommands ignore low disk ==="
+run_disk 1073741824 "" test --k82  # plenty of space: records a pass
+BEFORE=$(counter)
+run_disk 1048576 "" test --k82; rc_replay=$RC; out_replay=$OUT
+run_disk 1048576 "" metadata --format-version 1 --no-deps; rc_meta=$RC
+if [ "$rc_replay" = 0 ] && grep -q "CACHED verification" <<<"$out_replay" && [ "$rc_meta" = 0 ] \
+   && [ "$(counter)" = "$BEFORE" ]; then
+  ok "K82 replay and metadata answered below the floor"
+else
+  bad "K82 (replay rc=$rc_replay meta rc=$rc_meta counter=$(counter) before=$BEFORE out='${out_replay//$'\n'/ }')"
+fi
+
+# --- Whole-run timeout --------------------------------------------------------
+pid_dead() { local pid; pid=$(cat "$1" 2>/dev/null) || return 1; [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; }
+TOLOCKS="$WORK/locks-timeout"; TOCACHE="$WORK/cache-timeout"
+
+echo "=== K83: an over-limit run is stopped with its process tree; exit 124, no record ==="
+start=$(date +%s)
+OUT=$(cd "$REPO" && env PATH="$STUBDIR:$PATH" CLAUDIUS_CACHE_DIR="$TOCACHE" CLAUDIUS_BUILD_LOCK_DIR="$TOLOCKS" \
+      CLAUDIUS_FORCE=0 CLAUDIUS_CARGO_TIMEOUT_SECONDS=2 STUB_SLEEP=60 \
+      STUB_CHILD_PID="$WORK/k83-child" STUB_STUBBORN_PID="$WORK/k83-stubborn" \
+      timeout -k 1 40 "$BASHBIN" "$WRAPPER" test --k83 2>&1); RC=$?
+elapsed=$(( $(date +%s) - start ))
+sleep 0.5
+OUT2=$(cd "$REPO" && env PATH="$STUBDIR:$PATH" CLAUDIUS_CACHE_DIR="$TOCACHE" CLAUDIUS_BUILD_LOCK_DIR="$TOLOCKS" \
+       CLAUDIUS_FORCE=1 CLAUDIUS_MAX_PARALLEL_BUILDS=1 CLAUDIUS_BUILD_SLOT_WAIT_SECONDS=0 \
+       timeout -k 1 10 "$BASHBIN" "$WRAPPER" build --k83-next 2>&1); RC2=$?
+if [ "$RC" = 124 ] && [ "$elapsed" -lt 30 ] && grep -q "CLAUDIUS_CARGO_TIMEOUT_SECONDS=2" <<<"$OUT" \
+   && ! grep -qs -- "cargo test --k83" "$TOCACHE/ledger/records.jsonl" \
+   && pid_dead "$WORK/k83-child" && pid_dead "$WORK/k83-stubborn" \
+   && [ "$RC2" = 0 ]; then
+  ok "K83 stopped after ${elapsed}s: exit 124, children killed, slot free, nothing recorded"
+else
+  bad "K83 (rc=$RC elapsed=$elapsed next_rc=$RC2 child_dead=$(pid_dead "$WORK/k83-child" && echo y) stubborn_dead=$(pid_dead "$WORK/k83-stubborn" && echo y) out='${OUT//$'\n'/ }')"
+fi
+kill -9 "$(cat "$WORK/k83-child" 2>/dev/null)" "$(cat "$WORK/k83-stubborn" 2>/dev/null)" 2>/dev/null || true
+
+echo "=== K84: waiting for a build slot does not consume the timeout ==="
+( cd "$REPO" && exec env PATH="$STUBDIR:$PATH" CLAUDIUS_CACHE_DIR="$TOCACHE" CLAUDIUS_BUILD_LOCK_DIR="$TOLOCKS" \
+    CLAUDIUS_FORCE=1 CLAUDIUS_MAX_PARALLEL_BUILDS=1 CLAUDIUS_CARGO_TIMEOUT_SECONDS=0 STUB_SLEEP=4 \
+    timeout -k 1 20 "$BASHBIN" "$WRAPPER" build --k84-holder ) >/dev/null 2>&1 &
+holder=$!
+sleep 1
+start=$(date +%s)
+OUT=$(cd "$REPO" && env PATH="$STUBDIR:$PATH" CLAUDIUS_CACHE_DIR="$TOCACHE" CLAUDIUS_BUILD_LOCK_DIR="$TOLOCKS" \
+      CLAUDIUS_FORCE=1 CLAUDIUS_MAX_PARALLEL_BUILDS=1 CLAUDIUS_CARGO_TIMEOUT_SECONDS=2 \
+      timeout -k 1 20 "$BASHBIN" "$WRAPPER" build --k84-waiter 2>&1); RC=$?
+elapsed=$(( $(date +%s) - start ))
+wait "$holder"
+if [ "$RC" = 0 ] && [ "$elapsed" -ge 2 ] && grep -q "build slots busy" <<<"$OUT" \
+   && grep -q "STUB CARGO INVOCATION" <<<"$OUT"; then
+  ok "K84 waited ${elapsed}s for the slot, then ran within its 2s budget"
+else
+  bad "K84 (rc=$RC elapsed=$elapsed out='${OUT//$'\n'/ }')"
+fi
+
+echo "=== K85: 0 disables the timeout; a malformed value keeps the default ==="
+k85_timers() {  # $1=CLAUDIUS_CARGO_TIMEOUT_SECONDS; prints how many watchdogs Cargo started with
+  rm -f "$WORK/k85-timers"
+  (cd "$REPO" && env PATH="$STUBDIR:$PATH" CLAUDIUS_CACHE_DIR="$TOCACHE" CLAUDIUS_BUILD_LOCK_DIR="$TOLOCKS" \
+     CLAUDIUS_FORCE=1 CLAUDIUS_CARGO_TIMEOUT_SECONDS="$1" STUB_TIMER_FILE="$WORK/k85-timers" \
+     "$BASHBIN" "$WRAPPER" build --k85 >/dev/null 2>&1)
+  cat "$WORK/k85-timers" 2>/dev/null
+}
+off=$(k85_timers 0); bad_value=$(k85_timers 5s)
+if ! command -v pgrep >/dev/null 2>&1; then
+  ok "K85 skipped (no pgrep)"
+elif [ "$off" = 0 ] && [ "$bad_value" = 1 ]; then
+  ok "K85 0 runs cargo without a timer; '5s' falls back to the default timer"
+else
+  bad "K85 (timers with 0=$off with 5s=$bad_value)"
+fi
+
+echo "=== K86: the timeout also bounds unrecorded runs outside git ==="
+CLAUDIUS_BUILD_LOCK_DIR="$TOLOCKS" STUB_LOCATE="$EXPORT/Cargo.toml" CLAUDIUS_CARGO_TIMEOUT_SECONDS=1 \
+  STUB_SLEEP=60 run_in "$EXPORT" "$TOCACHE" test --k86
+if [ "$RC" = 124 ] && grep -q "CLAUDIUS_CARGO_TIMEOUT_SECONDS=1" <<<"$OUT"; then
+  ok "K86 non-git run stopped with exit 124 and the knob named"
+else
+  bad "K86 (rc=$RC out='${OUT//$'\n'/ }')"
+fi
+
+# --- Review repros (RED on 5764f51) -------------------------------------------
+echo "=== K87: replaying a clean record labels it clean ==="
+CREPO="$WORK/repo-clean-label"; CLCACHE="$WORK/cache-clean-label"; mkrepo "$CREPO"
+run_in "$CREPO" "$CLCACHE" test --k87
+run_in "$CREPO" "$CLCACHE" test --k87
+clean_head=$(git -C "$CREPO" rev-parse HEAD)
+if grep -q "CACHED verification" <<<"$OUT" && grep -q "(clean at $clean_head)" <<<"$OUT" \
+   && ! grep -q "dirty over" <<<"$OUT"; then
+  ok "K87 replay banner of a dirty:false record says clean"
+else
+  bad "K87 (record=$(last_record "$CLCACHE") out='${OUT//$'\n'/ }')"
+fi
+
+echo "=== K88: editing a submodule's working tree busts the key ==="
+SUBR="$WORK/k88-sub"; SUPR="$WORK/k88-super"; SCACHE="$WORK/cache-k88"
+mkrepo "$SUBR"; mkrepo "$SUPR"
+git -C "$SUPR" -c protocol.file.allow=always submodule add -q "$SUBR" dep >/dev/null 2>&1
+git -C "$SUPR" commit -qm sub
+run_in "$SUPR" "$SCACHE" test --k88
+BEFORE=$(counter)
+echo "fn main() { broken(); }" > "$SUPR/dep/src.rs"
+run_in "$SUPR" "$SCACHE" test --k88
+if [ "$(counter)" = "$((BEFORE + 1))" ] && ! grep -q "CACHED verification" <<<"$OUT"; then
+  ok "K88 submodule edit re-ran instead of replaying the old pass"
+else
+  bad "K88 (counter=$(counter) before=$BEFORE out='${OUT//$'\n'/ }')"
+fi
+
+# Runs the wrapper as its own process-group leader with default INT/HUP/QUIT and
+# sends $1 to that group once Cargo's child exists. Sets RC and K_CHILD.
+group_signal_run() {  # $1=signal $2=label
+  local sig="$1" label="$2" wpid job i
+  K_CHILD="$WORK/$label-child"; rm -f "$K_CHILD" "$WORK/$label-wrapper"
+  ( cd "$REPO" && exec setsid env --default-signal=INT,HUP,QUIT PATH="$STUBDIR:$PATH" \
+      CLAUDIUS_CACHE_DIR="$WORK/cache-$label" CLAUDIUS_BUILD_LOCK_DIR="$WORK/locks-$label" \
+      CLAUDIUS_FORCE=1 STUB_SLEEP=30 STUB_CHILD_PID="$K_CHILD" \
+      STUB_WRAPPER_PID_FILE="$WORK/$label-wrapper" "$BASHBIN" "$WRAPPER" test "--$label" ) \
+      >"$WORK/$label.out" 2>&1 </dev/null &
+  job=$!
+  if wait_for_line "$K_CHILD" '^[0-9][0-9]*$' && wait_for_line "$WORK/$label-wrapper" '^[0-9][0-9]*$'; then
+    wpid=$(cat "$WORK/$label-wrapper")
+    kill -"$sig" -- "-$wpid" 2>/dev/null
+    for (( i = 0; i < 100; i++ )); do kill -0 "$job" 2>/dev/null || break; sleep 0.05; done
+    sleep 0.3
+  fi
+  kill -0 "$job" 2>/dev/null && kill -KILL "$job" 2>/dev/null
+  wait "$job"; RC=$?
+}
+
+# Kills whatever is left of Cargo's process group (the child's group).
+reap_child_group() {
+  local pid pgid
+  pid=$(cat "$K_CHILD" 2>/dev/null) || return 0
+  pgid=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')
+  [ -n "$pgid" ] && kill -KILL -- "-$pgid" 2>/dev/null
+  kill -KILL "$pid" 2>/dev/null || true
+}
+
+echo "=== K89: caller-group SIGINT stops Cargo and is not reported as a timeout ==="
+group_signal_run INT k89
+if { [ "$RC" = 130 ] || [ "$RC" = 143 ]; } && pid_dead "$K_CHILD" \
+   && ! grep -q "=== exit 124" "$WORK/k89.out"; then
+  ok "K89 Ctrl-C ended the run with an interrupt status ($RC)"
+else
+  bad "K89 (rc=$RC child_dead=$(pid_dead "$K_CHILD" && echo y) out='$(tr '\n' ' ' < "$WORK/k89.out" | cut -c1-300)')"
+fi
+reap_child_group
+
+echo "=== K90: caller-group SIGHUP still reaches Cargo's process tree ==="
+group_signal_run HUP k90
+if pid_dead "$K_CHILD"; then
+  ok "K90 hang-up stopped Cargo's children (rc=$RC)"
+else
+  bad "K90 Cargo's child survived the caller's hang-up (rc=$RC)"
+fi
+reap_child_group
+
+echo "=== K91: caller-group QUIT and KILL also reach Cargo's process tree ==="
+for sig in QUIT KILL; do
+  group_signal_run "$sig" "k91-$sig"
+  if pid_dead "$K_CHILD"; then
+    ok "K91 $sig to the caller's group stopped Cargo's children (rc=$RC)"
+  else
+    bad "K91 Cargo's child survived $sig to the caller's group (rc=$RC)"
+  fi
+  reap_child_group
+done
+
+echo "=== K92: with --manifest-path, the caller's .cargo/config counts in the key ==="
+CFG_PLAIN="$WORK/cfg-plain"; CFG_SET="$WORK/cfg-set"; CFGCACHE="$WORK/cache-cfg"
+mkdir -p "$CFG_PLAIN" "$CFG_SET/.cargo"
+printf '[build]\nrustflags = ["-Dwarnings"]\n' > "$CFG_SET/.cargo/config.toml"
+run_in "$CFG_PLAIN" "$CFGCACHE" test --manifest-path "$MB/Cargo.toml"
+BEFORE=$(counter)
+run_in "$CFG_SET" "$CFGCACHE" test --manifest-path "$MB/Cargo.toml"; out_set=$OUT
+run_in "$CFG_PLAIN" "$CFGCACHE" test --manifest-path "$MB/Cargo.toml"
+if [ "$(counter)" = "$((BEFORE + 1))" ] && ! grep -q "CACHED verification" <<<"$out_set" \
+   && grep -q "CACHED verification" <<<"$OUT"; then
+  ok "K92 a different cwd Cargo config missed; the original cwd still replays"
+else
+  bad "K92 (counter=$(counter) before=$BEFORE set_out='${out_set//$'\n'/ }')"
+fi
+
+echo "=== K93: test-runner env counts in the key; secret-looking names do not ==="
+ENVCACHE="$WORK/cache-env"
+NEXTEST_PROFILE=default run_in "$REPO" "$ENVCACHE" nextest run --k93
+BEFORE=$(counter)
+NEXTEST_PROFILE=ci run_in "$REPO" "$ENVCACHE" nextest run --k93; out_ci=$OUT
+NEXTEST_PROFILE=default CARGO_REGISTRY_TOKEN=rotated run_in "$REPO" "$ENVCACHE" nextest run --k93
+if [ "$(counter)" = "$((BEFORE + 1))" ] && ! grep -q "CACHED verification" <<<"$out_ci" \
+   && grep -q "CACHED verification" <<<"$OUT"; then
+  ok "K93 NEXTEST_PROFILE=ci missed; a changed CARGO_REGISTRY_TOKEN still replayed"
+else
+  bad "K93 (counter=$(counter) before=$BEFORE ci_out='${out_ci//$'\n'/ }' token_out='${OUT//$'\n'/ }')"
+fi
+
+echo "=== K94: introspection runs plain cargo when isolation cannot be established ==="
+STUB_NO_METADATA=1 run_in "$REPO" "$CLAUDIUS_CACHE_DIR" verify-project
+if [ "$RC" = 0 ] && grep -q "STUB CARGO INVOCATION" <<<"$OUT" && ! grep -q "cannot establish" <<<"$OUT"; then
+  ok "K94 verify-project reached cargo despite the isolation failure"
+else
+  bad "K94 (rc=$RC out='${OUT//$'\n'/ }')"
+fi
+
+echo "=== K88b: a submodule with a quoted (non-ASCII) path is still checked ==="
+SUBR2="$WORK/k88-sub2"; SUPR2="$WORK/k88-super2"; SCACHE2="$WORK/cache-k88b"
+mkrepo "$SUBR2"; mkrepo "$SUPR2"
+git -C "$SUPR2" -c protocol.file.allow=always submodule add -q "$SUBR2" "dép" >/dev/null 2>&1
+git -C "$SUPR2" commit -qm sub
+run_in "$SUPR2" "$SCACHE2" test --k88b
+BEFORE=$(counter)
+echo "fn main() { broken(); }" > "$SUPR2/dép/src.rs"
+run_in "$SUPR2" "$SCACHE2" test --k88b
+if [ "$(counter)" = "$((BEFORE + 1))" ] && ! grep -q "CACHED verification" <<<"$OUT"; then
+  ok "K88b edit in submodule 'dép' re-ran instead of replaying the old pass"
+else
+  bad "K88b (counter=$(counter) before=$BEFORE out='${OUT//$'\n'/ }')"
+fi
+
+echo "=== K92b: Cargo configs are found from the physical cwd ==="
+CFG_REAL="$WORK/cfg-real"; CFG_LINK="$WORK/cfg-link"; CFGCACHE2="$WORK/cache-cfg-link"
+mkdir -p "$CFG_REAL/proj" "$CFG_REAL/.cargo"
+ln -s "$CFG_REAL/proj" "$CFG_LINK"
+printf '[build]\njobs = 1\n' > "$CFG_REAL/.cargo/config.toml"
+run_in "$CFG_LINK" "$CFGCACHE2" test --manifest-path "$MB/Cargo.toml"
+BEFORE=$(counter)
+printf '[build]\nrustflags = ["-Dwarnings"]\n' > "$CFG_REAL/.cargo/config.toml"
+run_in "$CFG_LINK" "$CFGCACHE2" test --manifest-path "$MB/Cargo.toml"
+if [ "$(counter)" = "$((BEFORE + 1))" ] && ! grep -q "CACHED verification" <<<"$OUT"; then
+  ok "K92b a config change above the symlink target missed"
+else
+  bad "K92b (counter=$(counter) before=$BEFORE out='${OUT//$'\n'/ }')"
+fi
+
+echo "=== K95: on timeout, late children die too and the slot stays held until then ==="
+K95LOCKS="$WORK/locks-k95"
+( cd "$REPO" && exec env PATH="$STUBDIR:$PATH" CLAUDIUS_CACHE_DIR="$WORK/cache-k95" \
+    CLAUDIUS_BUILD_LOCK_DIR="$K95LOCKS" CLAUDIUS_FORCE=1 CLAUDIUS_CARGO_TIMEOUT_SECONDS=2 STUB_SLEEP=60 \
+    STUB_TERM_FORK_PID="$WORK/k95-late" STUB_STUBBORN_PID="$WORK/k95-stubborn" \
+    timeout -k 1 40 "$BASHBIN" "$WRAPPER" test --k95 ) >"$WORK/k95.out" 2>&1 &
+k95=$!
+rc_probe=none
+if wait_for_line "$WORK/k95-stubborn" '^[0-9][0-9]*$'; then
+  for (( i = 0; i < 100; i++ )); do [ -s "$WORK/k95-late" ] && break; sleep 0.1; done
+  sleep 0.5
+  OUT=$(cd "$REPO" && env PATH="$STUBDIR:$PATH" CLAUDIUS_CACHE_DIR="$WORK/cache-k95" \
+        CLAUDIUS_BUILD_LOCK_DIR="$K95LOCKS" CLAUDIUS_FORCE=1 CLAUDIUS_MAX_PARALLEL_BUILDS=1 \
+        CLAUDIUS_BUILD_SLOT_WAIT_SECONDS=0 timeout -k 1 10 "$BASHBIN" "$WRAPPER" build --k95-probe 2>&1)
+  rc_probe=$?
+fi
+wait "$k95"; RC=$?
+if [ "$RC" = 124 ] && [ "$rc_probe" = 75 ] && [ -s "$WORK/k95-late" ] \
+   && pid_dead "$WORK/k95-late" && pid_dead "$WORK/k95-stubborn"; then
+  ok "K95 child forked during TERM was killed; a cap-1 build was refused during the grace"
+else
+  bad "K95 (rc=$RC probe=$rc_probe late_dead=$(pid_dead "$WORK/k95-late" && echo y) stubborn_dead=$(pid_dead "$WORK/k95-stubborn" && echo y) out='$(tr '\n' ' ' < "$WORK/k95.out" | cut -c1-300)')"
+fi
+kill -KILL "$(cat "$WORK/k95-late" 2>/dev/null)" "$(cat "$WORK/k95-stubborn" 2>/dev/null)" 2>/dev/null || true
+
+echo "=== K96: an orphaned Cargo keeps its time limit; nothing of the run remains ==="
+K96TMP="$WORK/tmp-k96"; mkdir -p "$K96TMP"
+# Every process of this run inherits TMPDIR=$K96TMP; count those still alive.
+k96_alive() { grep -lzxF "TMPDIR=$K96TMP" /proc/[0-9]*/environ 2>/dev/null | wc -l; }
+( cd "$REPO" && exec env PATH="$STUBDIR:$PATH" TMPDIR="$K96TMP" CLAUDIUS_CACHE_DIR="$WORK/cache-k96" \
+    CLAUDIUS_BUILD_LOCK_DIR="$WORK/locks-k96" CLAUDIUS_FORCE=1 CLAUDIUS_CARGO_TIMEOUT_SECONDS=3 \
+    STUB_SLEEP=60 STUB_CARGO_PID="$WORK/k96-cargo" STUB_CHILD_PID="$WORK/k96-child" \
+    STUB_WRAPPER_PID_FILE="$WORK/k96-wrapper" "$BASHBIN" "$WRAPPER" test --k96 ) >/dev/null 2>&1 &
+k96=$!
+k96_left=unknown; k96_secs=unknown
+if wait_for_line "$WORK/k96-child" '^[0-9][0-9]*$' && wait_for_line "$WORK/k96-wrapper" '^[0-9][0-9]*$'; then
+  kill -KILL "$(cat "$WORK/k96-wrapper")"
+  for (( k96_secs = 0; k96_secs < 30; k96_secs++ )); do
+    k96_left=$(k96_alive); [ "$k96_left" = 0 ] && break
+    sleep 1
+  done
+fi
+wait "$k96" 2>/dev/null
+if [ "$k96_left" = 0 ] && (( k96_secs < 20 )) && pid_dead "$WORK/k96-cargo" && pid_dead "$WORK/k96-child" \
+   && [ -z "$(ls -A "$K96TMP")" ]; then
+  ok "K96 orphaned Cargo and its child stopped at the limit (${k96_secs}s); no process or timer dir left"
+else
+  bad "K96 (left=$k96_left after ${k96_secs}s cargo_dead=$(pid_dead "$WORK/k96-cargo" && echo y) child_dead=$(pid_dead "$WORK/k96-child" && echo y) tmp='$(ls -A "$K96TMP")')"
+fi
+
+echo "=== K97: without /proc, a TERM-ignoring child is still KILLed ==="
+( cd "$REPO" && env PATH="$STUBDIR:$PATH" CLAUDIUS_CACHE_DIR="$WORK/cache-k97" CLAUDIUS_PROC_ROOT="$WORK/no-proc" \
+    CLAUDIUS_BUILD_LOCK_DIR="$WORK/locks-k97" CLAUDIUS_FORCE=1 CLAUDIUS_CARGO_TIMEOUT_SECONDS=2 STUB_SLEEP=60 \
+    STUB_STUBBORN_PID="$WORK/k97-stubborn" timeout -k 1 60 "$BASHBIN" "$WRAPPER" test --k97 ) >/dev/null 2>&1
+RC=$?
+if [ "$RC" = 124 ] && [ -s "$WORK/k97-stubborn" ] && pid_dead "$WORK/k97-stubborn"; then
+  ok "K97 no-/proc timeout KILLed the TERM-ignoring child before the wrapper returned"
+else
+  bad "K97 (rc=$RC stubborn_dead=$(pid_dead "$WORK/k97-stubborn" && echo y))"
+fi
+kill -KILL "$(cat "$WORK/k97-stubborn" 2>/dev/null)" 2>/dev/null || true
+
+echo "=== K98: a daemon that left the run's session survives the timeout ==="
+( cd "$REPO" && env PATH="$STUBDIR:$PATH" CLAUDIUS_CACHE_DIR="$WORK/cache-k98" \
+    CLAUDIUS_BUILD_LOCK_DIR="$WORK/locks-k98" CLAUDIUS_FORCE=1 CLAUDIUS_CARGO_TIMEOUT_SECONDS=2 STUB_SLEEP=60 \
+    STUB_DAEMON_PID="$WORK/k98-daemon" STUB_CHILD_PID="$WORK/k98-child" \
+    timeout -k 1 60 "$BASHBIN" "$WRAPPER" test --k98 ) >/dev/null 2>&1
+RC=$?
+if [ "$RC" = 124 ] && [ -s "$WORK/k98-daemon" ] && ! pid_dead "$WORK/k98-daemon" && pid_dead "$WORK/k98-child"; then
+  ok "K98 setsid daemon kept running; the in-session child was stopped"
+else
+  bad "K98 (rc=$RC daemon_alive=$(pid_dead "$WORK/k98-daemon" || echo y) child_dead=$(pid_dead "$WORK/k98-child" && echo y))"
+fi
+kill -KILL "$(cat "$WORK/k98-daemon" 2>/dev/null)" 2>/dev/null || true
+
+echo "=== K99: a failing ps does not end the timer ==="
+PSDIR="$WORK/flaky-ps"; mkdir -p "$PSDIR"
+REAL_PS=$(command -v ps)
+cat > "$PSDIR/ps" <<PSEOF
+#!/usr/bin/env bash
+# Fails the first \$PS_FAIL_TIMES single-process queries, then behaves.
+n=\$(cat "\$PS_FAIL_COUNTER" 2>/dev/null || echo 0)
+if [[ " \$* " == *" -p "* ]] && (( n < PS_FAIL_TIMES )); then echo \$((n + 1)) > "\$PS_FAIL_COUNTER"; exit 1; fi
+exec "$REAL_PS" "\$@"
+PSEOF
+chmod +x "$PSDIR/ps"
+start=$(date +%s)
+( cd "$REPO" && env PATH="$PSDIR:$STUBDIR:$PATH" CLAUDIUS_CACHE_DIR="$WORK/cache-k99" CLAUDIUS_PROC_ROOT="$WORK/no-proc" \
+    CLAUDIUS_BUILD_LOCK_DIR="$WORK/locks-k99" CLAUDIUS_FORCE=1 CLAUDIUS_CARGO_TIMEOUT_SECONDS=4 STUB_SLEEP=20 \
+    PS_FAIL_TIMES=2 PS_FAIL_COUNTER="$WORK/k99-count" timeout -k 1 60 "$BASHBIN" "$WRAPPER" test --k99 ) >/dev/null 2>&1
+RC=$?; took=$(( $(date +%s) - start ))
+if [ "$RC" = 124 ] && (( took < 15 )) && [ "$(cat "$WORK/k99-count" 2>/dev/null)" = 2 ]; then
+  ok "K99 two failed ps calls were retried; Cargo was stopped at the limit (${took}s)"
+else
+  bad "K99 (rc=$RC took=${took}s ps_failures=$(cat "$WORK/k99-count" 2>/dev/null))"
 fi
 
 echo ""
