@@ -1,11 +1,12 @@
 ---
 name: pr-fleet
 description: "This skill should be used when driving one or several open GitHub PRs through the push, bot-review and fix loop until each waits only for the maintainer — e.g. \"babysit these PRs\", \"drive the PR fleet\", \"get these PRs merge-ready\", \"handle the bot reviews\". It sets when the internal whole-PR review runs, which findings justify a push, when a round closes, when to take in the base, and when to ask the maintainer to merge."
+allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/pr_watch.py *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/ci_failures.py *)
 ---
 
 # PR Fleet
 
-Coordinator rules for driving PRs until only maintainer actions remain. A delta over [git-and-github](../git-and-github/SKILL.md) (push gates, § Readiness, user-only actions, [stacked PRs](../git-and-github/references/stacked-prs.md)), [check-pr-comments](../check-pr-comments/SKILL.md), [review-changes](../review-changes/SKILL.md), and [grand-admiral](../grand-admiral/SKILL.md) — load them. Bot names, status feeds, gate commands, and waiters are repository-specific: take them from project or user instructions.
+Coordinator rules for driving PRs until only maintainer actions remain. A delta over [git-and-github](../git-and-github/SKILL.md) (push gates, § Readiness, user-only actions, [stacked PRs](../git-and-github/references/stacked-prs.md)), [check-pr-comments](../check-pr-comments/SKILL.md), [review-changes](../review-changes/SKILL.md), and [grand-admiral](../grand-admiral/SKILL.md) — load them. Bot logins, gate markers and status feeds are repository-specific: take them from project or user instructions. The waiter and readers are plugin scripts ([gh-cli.md § PR waiter](../git-and-github/references/gh-cli.md#pr-waiter-pr_watchpy)); replace hand-run `gh pr view`/`gh pr checks`/`gh api` queries with them.
 
 ## Loop
 
@@ -14,7 +15,7 @@ Per PR: one worktree and one owning implementer, reused for every round (`grand-
 1. **Prepare locally**: finish and commit the change or the round's approved fixes (§ Fix pushes). Integrate the current base per `git-and-github` § Before Every Push and validate.
 2. **Internal review**: review the local diff, fix findings and re-review as needed (§ Internal review).
 3. **Push once**: the coordinator publishes the finished head per `git-and-github` § Before Every Push.
-4. **Bot round and CI**: after the final push and once the PR exists, request [expedited review](../git-and-github/references/reviewsys.md#work-and-requests) if Reviewsys is a reviewer. For other bots, skip a separate request if the push schedules their review. Observe the pushed head (§ Round close).
+4. **Bot round and CI**: after the final push and once the PR exists, request [expedited review](../git-and-github/references/reviewsys.md#work-and-requests) if Reviewsys is a reviewer. For other bots, skip a separate request if the push schedules their review. Observe the pushed head (§ Round close): wait with `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/pr_watch.py watch --quiet-init --oneshot <pr>...`, then read state, checks, threads, Hygiene and gate in one call with `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/pr_watch.py snapshot <pr>...`.
 5. **Decisions**: use `check-pr-comments` for every bot and human comment. Record the maintainer's choice with its ID and thread links, then return to 1 when fixes are due.
 
 Use [grand-admiral § User Decisions](../grand-admiral/SKILL.md#user-decisions) for every maintainer question.
@@ -35,7 +36,7 @@ Fix `blocking` findings and introduced MEDIUM+ defects locally (`severity` § 5)
 
 ## Round close
 
-A round closes only with the CI result on the pushed head. Red CI is a finding of that round; pending required checks are not green; skipped checks count as absent and block nothing. On close, recount review rounds (`delegate` § Review-Round Escalation).
+A round closes only with the CI result on the pushed head. Red CI is a finding of that round — read it with `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/ci_failures.py <pr>` (failed jobs with a bounded log excerpt); pending required checks are not green; skipped checks count as absent and block nothing. On close, recount review rounds (`delegate` § Review-Round Escalation).
 
 ## Base updates
 

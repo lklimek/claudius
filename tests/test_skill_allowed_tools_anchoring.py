@@ -23,6 +23,7 @@ ANCHORED_SKILLS = (
     "review-changes",
     "review-pr",
     "check-pr-comments",
+    "pr-fleet",
     "triage-findings",
     "report-format",
 )

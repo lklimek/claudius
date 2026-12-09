@@ -41,7 +41,7 @@ Fetch before posting to avoid duplicates: drop any finding already covered by an
 # -> [{id, path, line, original_line, body, user, in_reply_to_id, html_url, created_at, commit_id, pull_request_review_id}]
 
 <plugin-root>/scripts/gh-list-review-threads.sh <owner/repo> <pr>
-# -> {id, isResolved, comments: [{databaseId, path, body}]}  (thread resolution status)
+# -> {id, isResolved, isOutdated, comments: [{databaseId, path, line, originalLine, body, author}]}  (thread resolution status)
 ```
 
 ## Verify Lines Are Within the Diff
@@ -140,7 +140,13 @@ post_pr_review.py <owner/repo> <pr> <report.json> [options]
 gh-request-reviewer.sh <owner/repo> <pr> <reviewer> [reviewer ...]
 
 gh-list-review-threads.sh <owner/repo> <pr>
-  -> {id, isResolved, comments: [{databaseId, path, body}]}
+  -> {id, isResolved, isOutdated, comments: [{databaseId, path, line, originalLine, body, author}]}
+
+pr_threads.py [--repo <owner/repo>] list [--bot <login>] <pr>
+  -> One line per unresolved thread: thread id, first-comment id, author, bot/human, path:line, first line.
+pr_threads.py [--repo <owner/repo>] apply <pr> <actions.json>
+  -> Replies/resolves per [{thread, action: reply|resolve|both, body|body_file}] via the two wrappers below;
+     preflight-checked, stops at the first failure, rerun skips posted replies and resolved threads.
 
 gh-resolve-review-threads.sh <thread_id> [thread_id ...]
   -> Resolves PRRT_* GraphQL node IDs in a single API call. Ask user first.

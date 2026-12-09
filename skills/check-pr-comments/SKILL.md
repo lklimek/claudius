@@ -1,7 +1,7 @@
 ---
 name: check-pr-comments
 description: "Fetches a PR's review comments, verifies each against the current code, collects a decision per comment (the user's, one question at a time or via a decision table; or, in opt-in Auto mode, the agent's own), and then fixes, replies to, or resolves threads. This skill should be used when the user asks to \"check PR comments\", \"verify review comments are addressed\", or otherwise confirm that PR feedback is resolved in code. It can optionally produce a triage-compatible report."
-allowed-tools: Read, Write, Grep, Glob, Bash(gh pr view *), Bash(gh pr comment *), Bash(git log *), Bash(git diff *), Bash(git rev-parse *), Bash(git show *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/validate_report.py *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/generate_review_report.py *), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/gh-fetch-review-comments.sh *), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/gh-fetch-reviews.sh *), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/gh-list-review-threads.sh *), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/gh-resolve-review-threads.sh *), Bash(ghsudo ${CLAUDE_PLUGIN_ROOT}/scripts/gh-resolve-review-threads.sh *), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/gh-post-review-reply.sh *), Bash(gh search code *), Bash(gh search prs *), Bash(gh search issues *), Bash(gh pr list *), Bash(git for-each-ref *), Bash(git worktree list *)
+allowed-tools: Read, Write, Grep, Glob, Bash(gh pr view *), Bash(gh pr comment *), Bash(git log *), Bash(git diff *), Bash(git rev-parse *), Bash(git show *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/validate_report.py *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/generate_review_report.py *), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/gh-fetch-review-comments.sh *), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/gh-fetch-reviews.sh *), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/gh-list-review-threads.sh *), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/gh-resolve-review-threads.sh *), Bash(ghsudo ${CLAUDE_PLUGIN_ROOT}/scripts/gh-resolve-review-threads.sh *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/pr_threads.py *), Bash(gh search code *), Bash(gh search prs *), Bash(gh search issues *), Bash(gh pr list *), Bash(git for-each-ref *), Bash(git worktree list *)
 ---
 
 # Check PR Comments Workflow
@@ -168,21 +168,13 @@ Create GitHub issues only on the user's `upstream issue` decision or request.
 
 **Re-review gate**: never request or report a `CHANGES_REQUESTED` reviewer's re-review as due until every item of their latest such review, threads and body items alike, is Fixed (verified this session), Resolved, or closed by a user decision; otherwise list what remains.
 
-**Posting replies:**
-- Inline thread replies: `${CLAUDE_PLUGIN_ROOT}/scripts/gh-post-review-reply.sh <owner/repo> <pr> <comment_id> <body_file>` — `comment_id` = databaseId of the thread's first comment; body read from a Markdown file (no inline form); retries once via `ghsudo` on 403; outputs the reply's html_url
-- PR-level replies: `gh pr comment <pr> -R <owner/repo> --body-file <file>`
-- Keep replies concise: what was done, what remains, relevant commit reference
-
-**Resolving threads** via the wrapper script (see `git-and-github` safety rule #10 for sandbox requirements):
+**Inline replies and resolves** — one call per PR (sandbox: `git-and-github` safety rule #10). Write the decided actions with the Write tool, then run:
 
 ```bash
-# GraphQL node IDs (PRRT_*) — pass directly:
-${CLAUDE_PLUGIN_ROOT}/scripts/gh-resolve-review-threads.sh <PRRT_id> [PRRT_id ...]
-
-# REST IDs (discussion_r* or numeric databaseId) — use enhanced mode:
-${CLAUDE_PLUGIN_ROOT}/scripts/gh-resolve-review-threads.sh <owner/repo> <pr_number> --id discussion_r123 --id 456 [...]
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/pr_threads.py --repo <owner/repo> apply <pr> <actions.json>
+# [{"thread": "<PRRT_ id or first-comment id>", "action": "reply" | "resolve" | "both", "body": "<reply>"}]
 ```
 
-The wrapper uses a GraphQL mutation directly. The `--id` form auto-converts `discussion_r*`/numeric IDs to thread node IDs; mix freely with `PRRT_*` in one invocation. Never resolve partially-addressed threads.
+IDs come from step 1 (`pr_threads.py --repo <owner/repo> list <pr>` shows them compactly). Bodies post verbatim: end each with the `git-and-github` attribution footer. It checks every row first, then stops at the first failure and prints what was not applied; a rerun skips posted replies and resolved threads. Never resolve partially-addressed threads. A resolve refused for permissions (common with a triage-role token) stops the run: resolve those threads with `ghsudo ${CLAUDE_PLUGIN_ROOT}/scripts/gh-resolve-review-threads.sh <PRRT_id> [...]`, then rerun.
 
-With a triage-role token, wrap the entire script invocation in `ghsudo` per the standing fallback convention; ambient bot auth commonly returns 403 for `ResolveReviewThread`.
+PR-level replies: `gh pr comment <pr> -R <owner/repo> --body-file <file>`. Keep replies concise: what was done, what remains, relevant commit reference.

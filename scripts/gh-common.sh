@@ -69,7 +69,7 @@ _review_threads_query() {
               isResolved
               isOutdated
               comments(first: COMMENTS_FIRST) {
-                nodes { databaseId path body author { login } }
+                nodes { databaseId path line originalLine body author { login __typename } }
               }
             }
           }
