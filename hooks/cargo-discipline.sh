@@ -25,8 +25,8 @@
 #      var, so ledger replay stays intact for the isolated target dir.
 #   4. verification invocations (test|clippy|nextest) must route through
 #      scripts/cargo-cached.sh (the verification ledger). Plain `cargo build` is
-#      intentionally NOT forced: the ledger replays a recorded VERDICT (a test /
-#      clippy pass-fail + log), which a build does not produce — its output is the
+#      intentionally NOT forced: the ledger replays a recorded PASS (a test /
+#      clippy log), which a build does not produce — its output is the
 #      on-disk artifact, unreplayable. Forcing build would also break the common
 #      `cargo fmt && cargo build` step and make a canonical-target-dir build
 #      (Rule 3's allow case) unreachable. Build dedup stays available via the
@@ -177,7 +177,7 @@ fi
 # test|clippy|nextest only — see the header note on why plain build is excluded.
 if grep -qE "${LEAD}${CARGO}(test|clippy|nextest)${TRAIL}" <<<"$scan" \
    && [[ "$scan" != *cargo-cached.sh* ]]; then
-  deny "Use the verification ledger instead of raw cargo: $WRAPPER <same args, without the leading 'cargo'>. If this exact command already ran on this exact tree (by ANY agent) it replays the recorded log instantly; otherwise it runs, captures the full log, and records the result. Force a real re-run on an identical tree: prefix CLAUDIUS_FORCE=1."
+  deny "Use the verification ledger instead of raw cargo: $WRAPPER <same args, without the leading 'cargo'>. If this exact command already passed on this exact tree (by ANY agent) it replays the recorded log instantly; otherwise it runs, captures the full log, and records a pass (failures are never cached). Force a real re-run on an identical tree: prefix CLAUDIUS_FORCE=1."
 fi
 
 allow

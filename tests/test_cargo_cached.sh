@@ -13,7 +13,7 @@
 #   K6 same cmd, different cwd  -> cache MISS (cwd is part of the key)
 #   K7 real `test` finishing ~0s -> fake-green WARNING, exit code untouched
 #   K8 real `test` past threshold-> no warning (a genuine compile takes time)
-#   K9 replay of a flagged run   -> re-surfaces the fake-green warning (rc kept)
+#   K9 replay of a flagged pass  -> re-surfaces the fake-green warning
 #   K10 fast non-verification cmd-> no warning (guard is test|clippy|nextest only)
 #   K11 --config X before subcmd -> subcommand still detected (was a false-neg)
 #   K12 -C test build            -> no warning (real subcommand is build, not "test")
@@ -21,7 +21,7 @@
 #   K14 threshold 08 (leading 0) -> base-10 parse, guard stays active (was disabled)
 #   K15 threshold 0              -> guard disabled (documented off switch)
 #   K16 threshold non-numeric    -> falls back to the 2s default, still warns
-#   K17 concurrent flock replay  -> 2nd proc blocks, replays (rc kept, no re-run)
+#   K17 concurrent flock replay  -> 2nd proc blocks, replays the pass (no re-run)
 #   K18 arg with metacharacters  -> re-run recipe stays quoted (boundaries kept)
 #   K19 worktree of same repo    -> different auto-derived CARGO_TARGET_DIR
 #   K20 two independent clones    -> different auto-derived CARGO_TARGET_DIR
@@ -56,7 +56,7 @@
 #   K51 flock absent                -> cap skipped, both builds run concurrently
 #   K52 invalid build lock paths    -> refuse to run uncapped, explain why
 #   K53 detached sccache            -> child retains neither wrapper lock
-#   K54 detached nextest child      -> live output and exit status survive, replay works
+#   K54 detached nextest child      -> live output and exit status survive; a pass replays, a failure re-runs
 #   K55 workspace-local ledgers     -> different workspaces share the build cap
 #   K56 build slot contention       -> older waiter runs before a later arrival
 #   K57 wait timeout                -> exit 75, report holder, never run uncapped
@@ -81,6 +81,7 @@
 #   K76 introspection subcommands  -> plain stdout, isolated target, no ledger/slot
 #   K77 fast clippy, auto-isolated -> not flagged as fake green
 #   K78 fast clippy, explicit dir  -> flagged with clippy guidance, also on replay
+#   K79 failed run                 -> never recorded; identical re-run executes again
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -304,19 +305,17 @@ else
   bad "K8 (counter=$(counter) rc=$RC out='${OUT//$'\n'/ }')"
 fi
 
-echo "=== K9: replaying a flagged run re-surfaces the warning (rc preserved, no re-run) ==="
+echo "=== K9: replaying a flagged pass re-surfaces the warning (no re-run) ==="
 # The original miss is flagged, so the banner is teed into the log AND the record
 # carries fake_green_suspected — the replay must re-surface it, not launder the
 # suspicion into a clean CACHED line. RED against the old code (which stripped it).
 bust k9
-export STUB_RC=4          # a verdict the replay must reproduce untouched
 run_wrapper 0 test        # miss: fast REAL run -> flagged, banner logged + recorded
-unset STUB_RC
 BEFORE=$(counter)
 run_wrapper 0 test        # hit: replays the flagged record
-if [ "$(counter)" = "$BEFORE" ] && [ "$RC" = "4" ] \
+if [ "$(counter)" = "$BEFORE" ] && [ "$RC" = "0" ] \
    && grep -q "CACHED verification" <<<"$OUT" && grep -q "$WARN" <<<"$OUT"; then
-  ok "K9 replay re-surfaced the fake-green warning, exit 4 preserved, stub not re-run"
+  ok "K9 replay re-surfaced the fake-green warning, stub not re-run"
 else
   bad "K9 (counter=$(counter) rc=$RC out='${OUT//$'\n'/ }')"
 fi
@@ -412,7 +411,7 @@ echo "=== K17: concurrent flock contention -> 2nd process blocks then replays ==
 K17CACHE="$WORK/cache-k17"
 bust k17
 BEFORE=$(counter)
-( cd "$REPO" && CLAUDIUS_CACHE_DIR="$K17CACHE" STUB_SLEEP=3 STUB_RC=6 CLAUDIUS_FORCE=0 \
+( cd "$REPO" && CLAUDIUS_CACHE_DIR="$K17CACHE" STUB_SLEEP=3 CLAUDIUS_FORCE=0 \
     env PATH="$STUBDIR:$PATH" "$BASHBIN" "$WRAPPER" test ) >"$WORK/k17.p1" 2>&1 &
 p1=$!
 sleep 1   # let proc 1 acquire the lock and enter its slow run before proc 2 starts
@@ -420,10 +419,10 @@ OUT=$(cd "$REPO" && CLAUDIUS_CACHE_DIR="$K17CACHE" CLAUDIUS_FORCE=0 \
       env PATH="$STUBDIR:$PATH" "$BASHBIN" "$WRAPPER" test 2>&1); RC=$?
 wait "$p1"
 AFTER=$(counter)
-if [ "$AFTER" = "$((BEFORE + 1))" ] && [ "$RC" = "6" ] \
+if [ "$AFTER" = "$((BEFORE + 1))" ] && [ "$RC" = "0" ] \
    && grep -q "already running" <<<"$OUT" && grep -q "CACHED verification" <<<"$OUT" \
    && ! grep -q "$WARN" <<<"$OUT"; then
-  ok "K17 2nd process waited on the lock then replayed (exit 6, stub ran once, no fake-green warning)"
+  ok "K17 2nd process waited on the lock then replayed (stub ran once, no fake-green warning)"
 else
   bad "K17 (before=$BEFORE after=$AFTER rc=$RC out='${OUT//$'\n'/ }')"
 fi
@@ -1098,7 +1097,7 @@ else
   bad "K53 no detached child (rc=$RC output='${OUT//$'\n'/ }')"
 fi
 
-echo "=== K54: nextest exits and records the verdict while a child holds stdout ==="
+echo "=== K54: nextest exits with its verdict while a child holds stdout ==="
 for verdict in 0 7; do
   ORPHAN_PID_FILE="$WORK/k54-$verdict.pid"
   OUT=$( cd "$REPO" && env PATH="$STUBDIR:$PATH" CLAUDIUS_MAX_PARALLEL_BUILDS=1 CLAUDIUS_FORCE=0 \
@@ -1107,13 +1106,15 @@ for verdict in 0 7; do
   if wait_for_line "$ORPHAN_PID_FILE" '^[0-9][0-9]*$'; then
     orphan_pid=$(cat "$ORPHAN_PID_FILE")
     OUT2=$( cd "$REPO" && env PATH="$STUBDIR:$PATH" CLAUDIUS_MAX_PARALLEL_BUILDS=1 CLAUDIUS_FORCE=0 \
-            timeout -k 1 3 "$BASHBIN" "$WRAPPER" nextest run "--k54-$verdict" 2>&1 ); RC2=$?
+            STUB_RC="$verdict" timeout -k 1 3 "$BASHBIN" "$WRAPPER" nextest run "--k54-$verdict" 2>&1 ); RC2=$?
+    # A pass replays; a failure is never recorded, so it runs again.
+    second="CACHED verification"; [ "$verdict" = 0 ] || second="STUB CARGO INVOCATION"
     OUT3=$( cd "$REPO" && env PATH="$STUBDIR:$PATH" CLAUDIUS_MAX_PARALLEL_BUILDS=1 CLAUDIUS_FORCE=1 \
             STUB_RC="$verdict" timeout -k 1 3 "$BASHBIN" "$WRAPPER" nextest run "--k54-$verdict" 2>&1 ); RC3=$?
     if [ "$RC" = "$verdict" ] && [ "$RC2" = "$verdict" ] && [ "$RC3" = "$verdict" ] \
        && kill -0 "$orphan_pid" 2>/dev/null && grep -q "STUB CARGO INVOCATION" <<<"$OUT" \
-       && grep -q "CACHED verification" <<<"$OUT2" && grep -q "STUB CARGO INVOCATION" <<<"$OUT3"; then
-      ok "K54 nextest exit $verdict recorded, replayed and rebuilt before the orphan exited"
+       && grep -q "$second" <<<"$OUT2" && grep -q "STUB CARGO INVOCATION" <<<"$OUT3"; then
+      ok "K54 nextest exit $verdict kept (second run: $second) and rebuilt before the orphan exited"
     else
       bad "K54 (expected=$verdict first=$RC replay=$RC2 forced=$RC3 first output='${OUT//$'\n'/ }')"
     fi
@@ -1612,6 +1613,27 @@ if grep -q "$WARN" <<<"$OUT" && grep -q "Checking" <<<"$OUT" && ! grep -q "test 
   ok "K78 clippy fake-green banner (live and replayed) names Checking lines, not test names"
 else
   bad "K78 (out='${OUT//$'\n'/ }' replay='${OUT2//$'\n'/ }')"
+fi
+
+echo "=== K79: failed runs are never recorded or replayed; passes still replay ==="
+FCACHE="$WORK/cache-fail"
+BEFORE=$(counter)
+OUT=$(cd "$REPO" && CLAUDIUS_CACHE_DIR="$FCACHE" STUB_RC=101 CLAUDIUS_FORCE=0 env PATH="$STUBDIR:$PATH" \
+      "$BASHBIN" "$WRAPPER" test --k79 2>&1); RC1=$?
+OUT2=$(cd "$REPO" && CLAUDIUS_CACHE_DIR="$FCACHE" STUB_RC=101 CLAUDIUS_FORCE=0 env PATH="$STUBDIR:$PATH" \
+       "$BASHBIN" "$WRAPPER" test --k79 2>&1); RC2=$?
+OUT3=$(cd "$REPO" && CLAUDIUS_CACHE_DIR="$FCACHE" CLAUDIUS_FORCE=0 env PATH="$STUBDIR:$PATH" \
+       "$BASHBIN" "$WRAPPER" test --k79 2>&1); RC3=$?
+OUT4=$(cd "$REPO" && CLAUDIUS_CACHE_DIR="$FCACHE" CLAUDIUS_FORCE=0 env PATH="$STUBDIR:$PATH" \
+       "$BASHBIN" "$WRAPPER" test --k79 2>&1); RC4=$?
+failed_records=$(jq -s 'map(select(.exit != 0)) | length' "$FCACHE/ledger/records.jsonl" 2>/dev/null)
+if [ "$RC1" = 101 ] && [ "$RC2" = 101 ] && [ "$RC3" = 0 ] && [ "$RC4" = 0 ] \
+   && [ "$(counter)" = "$((BEFORE + 3))" ] && ! grep -q "CACHED verification" <<<"$OUT2" \
+   && grep -q "not recorded" <<<"$OUT" && grep -q "CACHED verification" <<<"$OUT4" \
+   && [ "$failed_records" = 0 ]; then
+  ok "K79 failures re-ran and left no record; the later pass replayed"
+else
+  bad "K79 (rc=$RC1/$RC2/$RC3/$RC4 counter=$(counter) before=$BEFORE failed_records=$failed_records out2='${OUT2//$'\n'/ }')"
 fi
 
 echo ""

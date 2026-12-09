@@ -3,8 +3,9 @@
 #   e.g. cargo-cached.sh clippy -p my-crate --all-targets -- -D warnings
 #
 # Identical command + identical tree in the same checkout => REPLAY the recorded
-# log + exit code (the agent gets its output at zero compile cost). Otherwise run
-# the real cargo, save the full log, and append a JSONL record to the ledger.
+# passing log (the agent gets its output at zero compile cost). Otherwise run the
+# real cargo and save the full log; only a pass (exit 0) is appended to the
+# ledger, so a failure always re-runs.
 # The tree is the working tree's git tree OID (tracked + untracked, not ignored),
 # so committing unchanged content keeps the key; records carry tree, dirty, head.
 # Git state and isolation follow --manifest-path when given, else $PWD.
@@ -345,7 +346,7 @@ replay_if_hit() {
   ts=$(jq -r '.ts // empty' <<<"$hit" 2>/dev/null)
   rc=$(jq -r '.exit // empty' <<<"$hit" 2>/dev/null)
   logf=$(jq -r '.log // empty' <<<"$hit" 2>/dev/null)
-  [[ -n "$ts" && -n "$rc" && -n "$logf" && -f "$logf" ]] || return 1
+  [[ -n "$ts" && "$rc" == 0 && -n "$logf" && -f "$logf" ]] || return 1
   # TTL guards against environment drift (system libs, network deps) the key
   # can't see. `date -d` is a GNU extension BSD/macOS date lacks; the log file's
   # own mtime is portable (GNU `stat -c`, BSD `stat -f`) and free either way.
@@ -388,7 +389,7 @@ BANNER
 (( ledger )) && replay_if_hit "$@"
 
 # Serialize concurrent identical runs: a second agent blocks on the first, then
-# replays its freshly written record instead of duplicating the build. flock is
+# replays its fresh record (a pass) instead of duplicating the build. flock is
 # Linux/util-linux; if absent, skip locking (correctness holds, dedup weakens).
 # A bare `exec 9>f 2>/dev/null` makes the stderr mute PERMANENT for the rest of
 # the run; the brace group scopes it to the open alone while fd 9 stays open. A
@@ -648,18 +649,24 @@ fi
 # run's actual isolation state, not the (possibly different-checkout) replayer's.
 if [[ "$auto_isolated" == 1 ]]; then auto_isolated_json=true; else auto_isolated_json=false; fi
 ledger_session="${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-unknown}}"
-record=$(jq -cn --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg key "$key" --arg cmd "$cmd_norm" \
-  --arg head "$head_oid" --arg tree "$tree_oid" --argjson dirty "$dirty" --arg log "$logf" \
-  --argjson exit "$rc" --argjson dur "$dur" --arg sid "$ledger_session" \
-  --argjson fg "$fake_green_suspected" \
-  --arg tgt "$effective_target_dir" --argjson autoiso "$auto_isolated_json" \
-  '{ts:$ts,key:$key,cmd:$cmd,tree:$tree,dirty:$dirty,head:$head,exit:$exit,duration_s:$dur,fake_green_suspected:$fg,target_dir:$tgt,auto_isolated:$autoiso,log:$log,session:$sid}')
-if command -v flock >/dev/null 2>&1; then
-  printf '%s\n' "$record" | flock "$RECORDS" tee -a "$RECORDS" >/dev/null
+# Only passes are cached: a failure may come from state outside the key (disk,
+# target dir, flaky tests), so an identical re-run must execute again.
+if (( rc == 0 )); then
+  record=$(jq -cn --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg key "$key" --arg cmd "$cmd_norm" \
+    --arg head "$head_oid" --arg tree "$tree_oid" --argjson dirty "$dirty" --arg log "$logf" \
+    --argjson exit "$rc" --argjson dur "$dur" --arg sid "$ledger_session" \
+    --argjson fg "$fake_green_suspected" \
+    --arg tgt "$effective_target_dir" --argjson autoiso "$auto_isolated_json" \
+    '{ts:$ts,key:$key,cmd:$cmd,tree:$tree,dirty:$dirty,head:$head,exit:$exit,duration_s:$dur,fake_green_suspected:$fg,target_dir:$tgt,auto_isolated:$autoiso,log:$log,session:$sid}')
+  if command -v flock >/dev/null 2>&1; then
+    printf '%s\n' "$record" | flock "$RECORDS" tee -a "$RECORDS" >/dev/null
+  else
+    printf '%s\n' "$record" >> "$RECORDS"
+  fi
+  echo "=== exit $rc | full log: $logf | recorded in verification ledger (key $key, $(tree_label "$tree_oid" "$dirty" "$head_oid")) ==="
 else
-  printf '%s\n' "$record" >> "$RECORDS"
+  echo "=== exit $rc | full log: $logf | not recorded: failed runs are never cached ==="
 fi
-echo "=== exit $rc | full log: $logf | recorded in verification ledger (key $key, $(tree_label "$tree_oid" "$dirty" "$head_oid")) ==="
 
 # --- Fake-green guard: implausibly fast verification ------------------------
 # The suspicion was decided above; this only renders the banner. Per-checkout

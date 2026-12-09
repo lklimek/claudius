@@ -4,14 +4,14 @@ Detail behind `grand-admiral` § Verification Economy and the cargo rules of § 
 
 ## Verification economy
 
-Every cargo build/test/clippy pays a compile-time floor that no cache erases. The cargo-discipline hook (`hooks/cargo-discipline.sh`) and the verification ledger (`scripts/cargo-cached.sh`; `CLAUDIUS_CACHE_DIR`, XDG cache dir by default) make redundant runs visible and replay the recorded log/exit instead of recompiling.
+Every cargo build/test/clippy pays a compile-time floor that no cache erases. The cargo-discipline hook (`hooks/cargo-discipline.sh`) and the verification ledger (`scripts/cargo-cached.sh`; `CLAUDIUS_CACHE_DIR`, XDG cache dir by default) make redundant runs visible and replay a recorded pass instead of recompiling; failed runs are never recorded, so they always re-run.
 
 - **Verification is a role, not a step every agent repeats.** Bilby runs the narrowest relevant scope once through the wrapper before committing; Marvin owns adversarial execution; a programme-manager coordinator executes nothing — it verifies by reading ledger records and logs.
 - **Targeted scope throughout — CI is the full-suite backstop.** Never mandate a full local suite run, including at the merge gate (`coding-best-practices` § Code Quality Tool Timing).
 - **A ledger record IS the verification.** `{command, tree, exit 0, log path}` whose `tree` is the CURRENT tree means that command passed on exactly this code. `tree` is the working tree's git tree OID (tracked plus untracked non-ignored files): compare it with `git rev-parse <commit>^{tree}`. `dirty: true` means the content was uncommitted at run time and `head` is only its parent. The replay key derives from `tree`, not HEAD, so committing unchanged content replays; a `build.rs` that embeds the git HEAD (vergen, `git describe`) can change output under the same key, so force a re-run when that matters.
 - **Post-merge re-verification is cheap.** A merged tree is a new tree key; re-running each contributing agent's own scope costs only the per-command floor — no forced full workspace run.
 - **Feature matrices are per-tree, not per-agent.** Never brief two agents to run the same feature-combination sweep.
-- **Stale diagnostics**: check the ledger for the current tree key first; a fresh build is warranted only when no record exists (`CLAUDIUS_FORCE=1` only for a suspected flake or corrupted fingerprint).
+- **Stale diagnostics**: check the ledger for the current tree key first; a fresh build is warranted only when no record exists (`CLAUDIUS_FORCE=1` only to re-test a suspected flaky pass or corrupted fingerprint; failures re-run anyway).
 
 ## Provenance check
 
