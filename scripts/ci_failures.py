@@ -131,9 +131,9 @@ def run_checks(a, gh: Runner) -> tuple[str, Optional[list], list, Optional[str]]
 
 def run(a: argparse.Namespace, gh: Runner = run_gh) -> int:
     if a.run:
-        header, checks, problems, workflow = run_checks(a, gh)
+        header, checks, problems, run_bucket = run_checks(a, gh)
     else:
-        (header, checks, problems), workflow = pr_checks(a, gh), None
+        (header, checks, problems), run_bucket = pr_checks(a, gh), None
     if checks is None:
         print("\n".join([header, *(f"incomplete: {p}" for p in problems)]))
         return EXIT_INCOMPLETE
@@ -185,9 +185,9 @@ def run(a: argparse.Namespace, gh: Runner = run_gh) -> int:
             f"incomplete: {unavailable} log{'s' if unavailable > 1 else ''} unavailable"
         )
         return EXIT_INCOMPLETE
-    if by["fail"] or by["cancel"] or workflow in {"fail", "cancel"}:
+    if by["fail"] or by["cancel"] or run_bucket in {"fail", "cancel"}:
         return EXIT_FAILED
-    return EXIT_PENDING if by["pending"] or workflow == "pending" else EXIT_GREEN
+    return EXIT_PENDING if by["pending"] or run_bucket == "pending" else EXIT_GREEN
 
 
 def positive(s: str) -> int:
