@@ -6,14 +6,16 @@ Usage: gated_push.py [-C PATH] [--remote R] [--pr N | --base BRANCH]
                      [--dry-run]
 
 Gates, in order: no operation in progress; branch checked out and not a base
-branch (main, master, dev, develop, trunk, vX.Y-dev, or the PR/target base);
-clean worktree including untracked files; HEAD equals --expect-head (the
-reviewed head); with --pr, the PR's head branch is this branch; the base (PR
-base, else --base, else the remote's default branch) is fetched and is an
-ancestor of HEAD; the live remote tip is known and either equals HEAD (nothing
-to push), is an ancestor (fast-forward) or equals --lease (forced with
-``--force-with-lease``, never plain ``--force``); with --gate-bot, ``pr_watch.py
-gate`` reports no running review. Then pushes the exact SHA, checks it with
+branch (main, master, dev, develop, trunk, vX.Y-dev, the PR/target base, or the
+remote's live default branch); with --pr, the PR's head branch is this branch
+and its head repository is --remote's GitHub repository; clean worktree
+including untracked files; HEAD equals --expect-head (the reviewed head SHA);
+the base (PR base, else --base, else the remote's default branch) is fetched
+and is an ancestor of HEAD; the live remote tip is known and either equals
+HEAD (nothing to push), is an ancestor (fast-forward) or equals --lease (forced
+with ``--force-with-lease``, never plain ``--force``); with --gate-bot or
+GATE_BOT (requires --pr), ``pr_watch.py gate`` reports no running review. Then
+pushes the exact SHA without tags or submodules and checks it with
 ``git ls-remote``. --dry-run stops before the push and prints the plan.
 
 These are the mechanical gates of git-and-github § Before Every Push only: the
@@ -148,11 +150,16 @@ def default_branch(cwd: str, remote: str, timeout: float) -> str:
 
 def pr_info(gh: Runner, cwd: str, pr: int) -> dict:
     rc, out, err = gh(
-        ["pr", "view", str(pr), "--json", "baseRefName,headRefName,url"], cwd
-    )
+        ["pr", "view", str(pr), "--json",
+         "baseRefName,headRefName,url,headRepository,headRepositoryOwner"],
+        cwd,
+    )  # fmt: skip
     try:
         info = json.loads(out)
         info["repo"] = "/".join(info["url"].split("/")[3:5])
+        info["head_repo"] = (
+            f"{info['headRepositoryOwner']['login']}/{info['headRepository']['name']}"
+        )
         if rc != 0 or not (info["baseRefName"] and info["headRefName"]):
             raise ValueError
     except (ValueError, KeyError, TypeError, AttributeError):
@@ -160,6 +167,15 @@ def pr_info(gh: Runner, cwd: str, pr: int) -> dict:
             EXIT_REFUSED, f"PR #{pr} unknown ({first_line(err) or 'bad gh output'})"
         ) from None
     return info
+
+
+def remote_repo(cwd: str, remote: str) -> Optional[str]:
+    """``owner/name`` of the remote's raw push URL on GitHub, or None."""
+    url = try_git(cwd, "config", f"remote.{remote}.pushurl") or try_git(
+        cwd, "config", f"remote.{remote}.url"
+    )
+    m = re.search(r"github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?$", url or "")
+    return f"{m.group(1)}/{m.group(2)}" if m else None
 
 
 def check(args: argparse.Namespace, gh: Runner, gate: Runner) -> tuple[list, dict]:
@@ -184,6 +200,14 @@ def check(args: argparse.Namespace, gh: Runner, gate: Runner) -> tuple[list, dic
             EXIT_REFUSED,
             f"PR #{args.pr} head is {clean(info['headRefName'])}, not {branch}",
         )
+    if info:
+        pushed_to = remote_repo(cwd, args.remote)
+        if not pushed_to or pushed_to.lower() != info["head_repo"].lower():
+            raise Stop(
+                EXIT_REFUSED,
+                f"PR #{args.pr} head repository {clean(info['head_repo'])} is not "
+                f"remote {args.remote} ({pushed_to or 'not a GitHub URL'})",
+            )
     base = info.get("baseRefName") or args.base
     if BASE_BRANCH.match(branch) or branch == base:
         raise Stop(EXIT_REFUSED, f"{branch} is a base branch: never push it")
@@ -193,14 +217,19 @@ def check(args: argparse.Namespace, gh: Runner, gate: Runner) -> tuple[list, dic
         raise Stop(EXIT_REFUSED, f"worktree dirty ({n} entries incl. untracked)")
     head = git(cwd, "rev-parse", "HEAD")
     if args.expect_head:
+        if not re.fullmatch(r"[0-9a-f]{7,40}", args.expect_head):
+            raise Stop(EXIT_REFUSED, f"--expect-head {args.expect_head}: need a SHA")
         expected = try_git(cwd, "rev-parse", "--verify", "--quiet", args.expect_head)
         if expected != head:
             raise Stop(
                 EXIT_REFUSED, f"HEAD {head[:12]} is not the expected {args.expect_head}"
             )
-    base = base or default_branch(cwd, args.remote, args.timeout)
-    if branch == base:
-        raise Stop(EXIT_REFUSED, f"{branch} is a base branch: never push it")
+    default = default_branch(cwd, args.remote, args.timeout)
+    if branch == default:
+        raise Stop(
+            EXIT_REFUSED, f"{branch} is the remote default branch: never push it"
+        )
+    base = base or default
     tracking = f"refs/remotes/{args.remote}/{base}"
     try:
         git(
@@ -258,7 +287,8 @@ def check(args: argparse.Namespace, gh: Runner, gate: Runner) -> tuple[list, dic
         if rc != GATE_IDLE:
             raise Stop(EXIT_REFUSED, f"bot gate unknown, exit {rc} ({detail})")
         facts["gate"] = detail
-    return ["push", *push, args.remote, f"{head}:{ref}"], facts
+    flags = ["--no-follow-tags", "--recurse-submodules=no", *push]
+    return ["push", *flags, args.remote, f"{head}:{ref}"], facts
 
 
 def parse_args(argv: list) -> argparse.Namespace:
@@ -277,10 +307,8 @@ def parse_args(argv: list) -> argparse.Namespace:
     p.add_argument("--dry-run", action="store_true", help="print the plan only")
     p.add_argument("--timeout", type=float, default=60, help="network timeout (s)")
     args = p.parse_args(argv)
-    if args.pr is None and any(a.startswith("--gate-bot") for a in argv):
-        p.error("--gate-bot needs --pr")
-    if args.pr is None:
-        args.gate_bot = None  # env GATE_BOT without a PR: nothing to gate
+    if args.pr is None and args.gate_bot:
+        p.error("--gate-bot (or GATE_BOT) needs --pr: the bot gate is never skipped")
     return args
 
 

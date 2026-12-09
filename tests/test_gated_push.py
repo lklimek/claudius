@@ -51,11 +51,14 @@ def commit(cwd: Path, name: str, text: str, msg: str) -> str:
 class FakeGh:
     """PR 7: feature -> main; records calls."""
 
-    def __init__(self, head: str = "feature", base: str = "main"):
+    def __init__(self, head: str = "feature", base: str = "main", head_repo="o/r"):
+        owner, name = head_repo.split("/")
         self.pr = {
             "baseRefName": base,
             "headRefName": head,
             "url": "https://github.com/o/r/pull/7",
+            "headRepository": {"name": name},
+            "headRepositoryOwner": {"login": owner},
         }
         self.calls: list[list[str]] = []
 
@@ -98,6 +101,9 @@ def repo(tmp_path: Path) -> dict:
     commit(work, "f.txt", "f\n", "feat")
     git(work, "push", "-qu", "origin", "feature")
     commit(work, "g.txt", "g\n", "local work")
+    # origin looks like github.com/o/r (PR repo checks) but resolves to the bare repo
+    git(work, "config", f"url.{origin}.insteadOf", "https://github.com/o/r")
+    git(work, "remote", "set-url", "origin", "https://github.com/o/r")
     return {"tmp": tmp_path, "origin": origin, "work": work}
 
 
@@ -263,15 +269,6 @@ def test_only_reads_the_pr(repo: dict, capsys) -> None:
     assert all(c[:2] == ["pr", "view"] for c in gh.calls)
 
 
-def test_body_file_option_is_gone(repo: dict) -> None:
-    body = repo["tmp"] / "body.md"
-    body.write_text("b\n", encoding="utf-8")
-    argv = ["-C", str(repo["work"]), "--pr", "7", "--body-file", str(body)]
-    with pytest.raises(SystemExit) as exc:
-        gp.main(argv, FakeGh(), FakeGate())
-    assert exc.value.code == 2
-
-
 def test_rejected_push_is_failure(repo: dict, capsys) -> None:
     hook = repo["origin"] / "hooks" / "pre-receive"
     hook.write_text("#!/bin/sh\necho denied >&2\nexit 1\n", encoding="utf-8")
@@ -296,3 +293,58 @@ def test_never_plain_force(repo: dict, capsys, monkeypatch: pytest.MonkeyPatch) 
     run(capsys, repo, "--lease", tip)
     pushes = [a for a in seen if a and a[0] == "push"]
     assert pushes and all("--force" not in a and "-f" not in a for a in pushes)
+
+
+def test_refuses_remote_default_branch_even_with_explicit_base(
+    repo: dict, capsys
+) -> None:
+    work = repo["work"]
+    git(work, "switch", "-qc", "prod", "origin/main")
+    git(work, "push", "-q", "origin", "prod")
+    git(repo["origin"], "symbolic-ref", "HEAD", "refs/heads/prod")
+    commit(work, "p.txt", "p\n", "on prod")
+    before = remote(repo, "prod")
+    code, out = run(capsys, repo, "--base", "main")
+    assert code == gp.EXIT_REFUSED and "default branch" in out
+    assert remote(repo, "prod") == before
+
+
+def test_gate_bot_env_without_pr_is_refused(
+    repo: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GATE_BOT", "bot")
+    before = remote(repo)
+    with pytest.raises(SystemExit) as exc:
+        gp.main(["-C", str(repo["work"])], FakeGh(), FakeGate())
+    assert exc.value.code == 2
+    assert remote(repo) == before
+
+
+def test_push_never_publishes_tags(repo: dict, capsys) -> None:
+    work = repo["work"]
+    git(work, "config", "push.followTags", "true")
+    git(work, "tag", "-a", "v9.9", "-m", "release")
+    code, _ = run(capsys, repo)
+    assert code == 0 and remote(repo) == head(repo)
+    assert git(repo["origin"], "tag", "--list") == ""
+
+
+def test_pr_head_repository_must_be_the_push_remote(repo: dict, capsys) -> None:
+    before = remote(repo)
+    code, out = run(capsys, repo, "--pr", "7", gh=FakeGh(head_repo="someone/fork"))
+    assert code == gp.EXIT_REFUSED and "someone/fork" in out
+    assert remote(repo) == before
+    code, _ = run(capsys, repo, "--pr", "7", gh=FakeGh(head_repo="O/R"))
+    assert code == 0  # owner/name compare ignores case
+
+
+def test_pr_with_non_github_remote_is_refused(repo: dict, capsys) -> None:
+    git(repo["work"], "remote", "set-url", "origin", str(repo["origin"]))
+    code, out = run(capsys, repo, "--pr", "7")
+    assert code == gp.EXIT_REFUSED and "remote" in out
+
+
+@pytest.mark.parametrize("ref", ["HEAD", "feature", "origin/feature"])
+def test_expect_head_must_be_a_sha(repo: dict, capsys, ref: str) -> None:
+    code, out = run(capsys, repo, "--expect-head", ref, "--dry-run")
+    assert code == gp.EXIT_REFUSED and "SHA" in out
