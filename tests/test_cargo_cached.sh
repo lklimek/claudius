@@ -89,6 +89,14 @@
 #   K84 slot wait > timeout        -> queueing does not consume the budget
 #   K85 timeout 0 / malformed      -> 0 runs untimed; malformed keeps the default
 #   K86 non-git run over timeout   -> exit 124 as well
+#   K87 clean record replayed      -> banner says clean
+#   K88 submodule edit             -> cache MISS
+#   K89 caller-group INT           -> interrupt status, not 124
+#   K90 caller-group HUP           -> reaches Cargo's tree
+#   K91 caller-group QUIT/KILL     -> reach Cargo's tree
+#   K92 --manifest-path, cwd config-> caller's .cargo/config is in the key
+#   K93 NEXTEST_PROFILE / token    -> runner env keyed, secret-looking names not
+#   K94 introspection, no isolation-> plain cargo, its own diagnostic shown
 #   K87 clean record replayed      -> banner says clean, not dirty
 #   K88 submodule working-tree edit-> cache MISS (submodule content is built)
 #   K89 caller-group SIGINT        -> Cargo stopped, interrupt status, not 124
@@ -182,7 +190,8 @@ if [ -n "${STUB_CHILD_PID:-}" ]; then sleep 300 & echo "$!" > "$STUB_CHILD_PID";
 if [ -n "${STUB_STUBBORN_PID:-}" ]; then
   bash -c 'trap "" TERM; echo "$$" > "$1"; exec sleep 300' _ "$STUB_STUBBORN_PID" &
 fi
-if [ -n "${STUB_PARENT_COMM:-}" ]; then cat "/proc/$PPID/comm" > "$STUB_PARENT_COMM" 2>/dev/null; fi
+# The run timer's watchdog is Cargo's only child when Cargo starts.
+if [ -n "${STUB_TIMER_FILE:-}" ]; then pgrep -c -P "$$" > "$STUB_TIMER_FILE" 2>/dev/null; fi
 case "${STUB_ORPHAN:-}" in
   sccache) sccache spawn ;;
   nextest)
@@ -1755,20 +1764,20 @@ else
 fi
 
 echo "=== K85: 0 disables the timeout; a malformed value keeps the default ==="
-k85_parent() {  # $1=CLAUDIUS_CARGO_TIMEOUT_SECONDS; prints the parent process name cargo saw
-  rm -f "$WORK/k85-comm"
+k85_timers() {  # $1=CLAUDIUS_CARGO_TIMEOUT_SECONDS; prints how many watchdogs Cargo started with
+  rm -f "$WORK/k85-timers"
   (cd "$REPO" && env PATH="$STUBDIR:$PATH" CLAUDIUS_CACHE_DIR="$TOCACHE" CLAUDIUS_BUILD_LOCK_DIR="$TOLOCKS" \
-     CLAUDIUS_FORCE=1 CLAUDIUS_CARGO_TIMEOUT_SECONDS="$1" STUB_PARENT_COMM="$WORK/k85-comm" \
+     CLAUDIUS_FORCE=1 CLAUDIUS_CARGO_TIMEOUT_SECONDS="$1" STUB_TIMER_FILE="$WORK/k85-timers" \
      "$BASHBIN" "$WRAPPER" build --k85 >/dev/null 2>&1)
-  cat "$WORK/k85-comm" 2>/dev/null
+  cat "$WORK/k85-timers" 2>/dev/null
 }
-off=$(k85_parent 0); bad_value=$(k85_parent 5s)
-if [ -d /proc/self ] && [ "$off" != timeout ] && [ -n "$off" ] && [ "$bad_value" = timeout ]; then
+off=$(k85_timers 0); bad_value=$(k85_timers 5s)
+if ! command -v pgrep >/dev/null 2>&1; then
+  ok "K85 skipped (no pgrep)"
+elif [ "$off" = 0 ] && [ "$bad_value" = 1 ]; then
   ok "K85 0 runs cargo without a timer; '5s' falls back to the default timer"
-elif [ ! -d /proc/self ]; then
-  ok "K85 skipped (no /proc)"
 else
-  bad "K85 (off parent=$off malformed parent=$bad_value)"
+  bad "K85 (timers with 0=$off with 5s=$bad_value)"
 fi
 
 echo "=== K86: the timeout also bounds unrecorded runs outside git ==="
@@ -1857,6 +1866,53 @@ else
   bad "K90 Cargo's child survived the caller's hang-up (rc=$RC)"
 fi
 reap_child_group
+
+echo "=== K91: caller-group QUIT and KILL also reach Cargo's process tree ==="
+for sig in QUIT KILL; do
+  group_signal_run "$sig" "k91-$sig"
+  if pid_dead "$K_CHILD"; then
+    ok "K91 $sig to the caller's group stopped Cargo's children (rc=$RC)"
+  else
+    bad "K91 Cargo's child survived $sig to the caller's group (rc=$RC)"
+  fi
+  reap_child_group
+done
+
+echo "=== K92: with --manifest-path, the caller's .cargo/config counts in the key ==="
+CFG_PLAIN="$WORK/cfg-plain"; CFG_SET="$WORK/cfg-set"; CFGCACHE="$WORK/cache-cfg"
+mkdir -p "$CFG_PLAIN" "$CFG_SET/.cargo"
+printf '[build]\nrustflags = ["-Dwarnings"]\n' > "$CFG_SET/.cargo/config.toml"
+run_in "$CFG_PLAIN" "$CFGCACHE" test --manifest-path "$MB/Cargo.toml"
+BEFORE=$(counter)
+run_in "$CFG_SET" "$CFGCACHE" test --manifest-path "$MB/Cargo.toml"; out_set=$OUT
+run_in "$CFG_PLAIN" "$CFGCACHE" test --manifest-path "$MB/Cargo.toml"
+if [ "$(counter)" = "$((BEFORE + 1))" ] && ! grep -q "CACHED verification" <<<"$out_set" \
+   && grep -q "CACHED verification" <<<"$OUT"; then
+  ok "K92 a different cwd Cargo config missed; the original cwd still replays"
+else
+  bad "K92 (counter=$(counter) before=$BEFORE set_out='${out_set//$'\n'/ }')"
+fi
+
+echo "=== K93: test-runner env counts in the key; secret-looking names do not ==="
+ENVCACHE="$WORK/cache-env"
+NEXTEST_PROFILE=default run_in "$REPO" "$ENVCACHE" nextest run --k93
+BEFORE=$(counter)
+NEXTEST_PROFILE=ci run_in "$REPO" "$ENVCACHE" nextest run --k93; out_ci=$OUT
+NEXTEST_PROFILE=default CARGO_REGISTRY_TOKEN=rotated run_in "$REPO" "$ENVCACHE" nextest run --k93
+if [ "$(counter)" = "$((BEFORE + 1))" ] && ! grep -q "CACHED verification" <<<"$out_ci" \
+   && grep -q "CACHED verification" <<<"$OUT"; then
+  ok "K93 NEXTEST_PROFILE=ci missed; a changed CARGO_REGISTRY_TOKEN still replayed"
+else
+  bad "K93 (counter=$(counter) before=$BEFORE ci_out='${out_ci//$'\n'/ }' token_out='${OUT//$'\n'/ }')"
+fi
+
+echo "=== K94: introspection runs plain cargo when isolation cannot be established ==="
+OUT=$(cd "$REPO" && STUB_NO_METADATA=1 env PATH="$STUBDIR:$PATH" "$BASHBIN" "$WRAPPER" verify-project 2>&1); RC=$?
+if [ "$RC" = 0 ] && grep -q "STUB CARGO INVOCATION" <<<"$OUT" && ! grep -q "cannot establish" <<<"$OUT"; then
+  ok "K94 verify-project reached cargo despite the isolation failure"
+else
+  bad "K94 (rc=$RC out='${OUT//$'\n'/ }')"
+fi
 
 echo ""
 echo "=== Results: $pass passed, $fail failed ==="
