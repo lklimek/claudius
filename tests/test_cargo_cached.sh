@@ -89,6 +89,10 @@
 #   K84 slot wait > timeout        -> queueing does not consume the budget
 #   K85 timeout 0 / malformed      -> 0 runs untimed; malformed keeps the default
 #   K86 non-git run over timeout   -> exit 124 as well
+#   K87 clean record replayed      -> banner says clean, not dirty
+#   K88 submodule working-tree edit-> cache MISS (submodule content is built)
+#   K89 caller-group SIGINT        -> Cargo stopped, interrupt status, not 124
+#   K90 caller-group SIGHUP        -> Cargo's process tree stopped
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -1776,6 +1780,83 @@ if [ "$RC" = 124 ] && grep -q "CLAUDIUS_CARGO_TIMEOUT_SECONDS=1" <<<"$OUT"; then
 else
   bad "K86 (rc=$RC out='${OUT//$'\n'/ }')"
 fi
+
+# --- Review repros (RED on 5764f51) -------------------------------------------
+echo "=== K87: replaying a clean record labels it clean ==="
+CREPO="$WORK/repo-clean-label"; CLCACHE="$WORK/cache-clean-label"; mkrepo "$CREPO"
+run_in "$CREPO" "$CLCACHE" test --k87
+run_in "$CREPO" "$CLCACHE" test --k87
+clean_head=$(git -C "$CREPO" rev-parse HEAD)
+if grep -q "CACHED verification" <<<"$OUT" && grep -q "(clean at $clean_head)" <<<"$OUT" \
+   && ! grep -q "dirty over" <<<"$OUT"; then
+  ok "K87 replay banner of a dirty:false record says clean"
+else
+  bad "K87 (record=$(last_record "$CLCACHE") out='${OUT//$'\n'/ }')"
+fi
+
+echo "=== K88: editing a submodule's working tree busts the key ==="
+SUBR="$WORK/k88-sub"; SUPR="$WORK/k88-super"; SCACHE="$WORK/cache-k88"
+mkrepo "$SUBR"; mkrepo "$SUPR"
+git -C "$SUPR" -c protocol.file.allow=always submodule add -q "$SUBR" dep >/dev/null 2>&1
+git -C "$SUPR" commit -qm sub
+run_in "$SUPR" "$SCACHE" test --k88
+BEFORE=$(counter)
+echo "fn main() { broken(); }" > "$SUPR/dep/src.rs"
+run_in "$SUPR" "$SCACHE" test --k88
+if [ "$(counter)" = "$((BEFORE + 1))" ] && ! grep -q "CACHED verification" <<<"$OUT"; then
+  ok "K88 submodule edit re-ran instead of replaying the old pass"
+else
+  bad "K88 (counter=$(counter) before=$BEFORE out='${OUT//$'\n'/ }')"
+fi
+
+# Runs the wrapper as its own process-group leader with default INT/HUP and
+# sends $1 to that group once Cargo's child exists. Sets RC and K_CHILD.
+group_signal_run() {  # $1=signal $2=label
+  local sig="$1" label="$2" wpid job i
+  K_CHILD="$WORK/$label-child"; rm -f "$K_CHILD" "$WORK/$label-wrapper"
+  ( cd "$REPO" && exec setsid env --default-signal=INT,HUP PATH="$STUBDIR:$PATH" \
+      CLAUDIUS_CACHE_DIR="$WORK/cache-$label" CLAUDIUS_BUILD_LOCK_DIR="$WORK/locks-$label" \
+      CLAUDIUS_FORCE=1 STUB_SLEEP=30 STUB_CHILD_PID="$K_CHILD" \
+      STUB_WRAPPER_PID_FILE="$WORK/$label-wrapper" "$BASHBIN" "$WRAPPER" test "--$label" ) \
+      >"$WORK/$label.out" 2>&1 </dev/null &
+  job=$!
+  if wait_for_line "$K_CHILD" '^[0-9][0-9]*$' && wait_for_line "$WORK/$label-wrapper" '^[0-9][0-9]*$'; then
+    wpid=$(cat "$WORK/$label-wrapper")
+    kill -"$sig" -- "-$wpid" 2>/dev/null
+    for (( i = 0; i < 100; i++ )); do kill -0 "$job" 2>/dev/null || break; sleep 0.05; done
+    sleep 0.3
+  fi
+  kill -0 "$job" 2>/dev/null && kill -KILL "$job" 2>/dev/null
+  wait "$job"; RC=$?
+}
+
+# Kills whatever is left of Cargo's process group (the child's group).
+reap_child_group() {
+  local pid pgid
+  pid=$(cat "$K_CHILD" 2>/dev/null) || return 0
+  pgid=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')
+  [ -n "$pgid" ] && kill -KILL -- "-$pgid" 2>/dev/null
+  kill -KILL "$pid" 2>/dev/null || true
+}
+
+echo "=== K89: caller-group SIGINT stops Cargo and is not reported as a timeout ==="
+group_signal_run INT k89
+if { [ "$RC" = 130 ] || [ "$RC" = 143 ]; } && pid_dead "$K_CHILD" \
+   && ! grep -q "=== exit 124" "$WORK/k89.out"; then
+  ok "K89 Ctrl-C ended the run with an interrupt status ($RC)"
+else
+  bad "K89 (rc=$RC child_dead=$(pid_dead "$K_CHILD" && echo y) out='$(tr '\n' ' ' < "$WORK/k89.out" | cut -c1-300)')"
+fi
+reap_child_group
+
+echo "=== K90: caller-group SIGHUP still reaches Cargo's process tree ==="
+group_signal_run HUP k90
+if pid_dead "$K_CHILD"; then
+  ok "K90 hang-up stopped Cargo's children (rc=$RC)"
+else
+  bad "K90 Cargo's child survived the caller's hang-up (rc=$RC)"
+fi
+reap_child_group
 
 echo ""
 echo "=== Results: $pass passed, $fail failed ==="
