@@ -34,7 +34,7 @@ description: When and how this skill should be invoked.
 ---
 ```
 
-Other fields: `argument-hint`, `disable-model-invocation`, `user-invocable`, `allowed-tools`, `model`, `context` (fork), `agent`, `background` (with fork), `hooks`.
+Other fields: `argument-hint`, `disable-model-invocation`, `user-invocable`, `allowed-tools`, `model`, `effort`, `context` (fork), `agent`, `background` (with fork), `hooks`.
 
 Substitutions: `$ARGUMENTS`, `$0`/`$1`/etc., `${CLAUDE_SESSION_ID}`, `` !`command` ``.
 
