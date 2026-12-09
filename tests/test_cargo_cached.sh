@@ -99,6 +99,9 @@
 #   K94 introspection, no isolation-> plain cargo, its own diagnostic shown
 #   K95 timeout, child forked late -> killed too; slot held through the grace
 #   K96 wrapper SIGKILLed alone    -> orphaned Cargo still stopped at the limit; nothing left
+#   K97 timeout without /proc      -> TERM-ignoring child KILLed after the grace
+#   K98 timeout, setsid daemon     -> daemon survives; in-session children stopped
+#   K99 ps fails on some ticks     -> watchdog keeps timing
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -193,6 +196,10 @@ if [ -n "${STUB_CARGO_PID:-}" ]; then echo "$$" > "$STUB_CARGO_PID"; fi
 # A TERM handler that forks: the child appears only after the watchdog's TERM.
 if [ -n "${STUB_TERM_FORK_PID:-}" ]; then
   trap 'sleep 300 & echo "$!" > "$STUB_TERM_FORK_PID"; exit 143' TERM
+fi
+# A daemon in its own session, as sccache's server: it outlives the stub.
+if [ -n "${STUB_DAEMON_PID:-}" ]; then
+  setsid bash -c 'echo "$$" > "$1"; exec sleep 120' _ "$STUB_DAEMON_PID" </dev/null >/dev/null 2>&1 &
 fi
 if [ -n "${STUB_CHILD_PID:-}" ]; then
   env --default-signal=INT,QUIT sleep 300 & echo "$!" > "$STUB_CHILD_PID"
@@ -1993,6 +2000,53 @@ if [ "$k96_left" = 0 ] && (( k96_secs < 20 )) && pid_dead "$WORK/k96-cargo" && p
   ok "K96 orphaned Cargo and its child stopped at the limit (${k96_secs}s); no process or timer dir left"
 else
   bad "K96 (left=$k96_left after ${k96_secs}s cargo_dead=$(pid_dead "$WORK/k96-cargo" && echo y) child_dead=$(pid_dead "$WORK/k96-child" && echo y) tmp='$(ls -A "$K96TMP")')"
+fi
+
+echo "=== K97: without /proc, a TERM-ignoring child is still KILLed ==="
+( cd "$REPO" && env PATH="$STUBDIR:$PATH" CLAUDIUS_CACHE_DIR="$WORK/cache-k97" CLAUDIUS_PROC_ROOT="$WORK/no-proc" \
+    CLAUDIUS_BUILD_LOCK_DIR="$WORK/locks-k97" CLAUDIUS_FORCE=1 CLAUDIUS_CARGO_TIMEOUT_SECONDS=2 STUB_SLEEP=60 \
+    STUB_STUBBORN_PID="$WORK/k97-stubborn" timeout -k 1 60 "$BASHBIN" "$WRAPPER" test --k97 ) >/dev/null 2>&1
+RC=$?
+if [ "$RC" = 124 ] && [ -s "$WORK/k97-stubborn" ] && pid_dead "$WORK/k97-stubborn"; then
+  ok "K97 no-/proc timeout KILLed the TERM-ignoring child before the wrapper returned"
+else
+  bad "K97 (rc=$RC stubborn_dead=$(pid_dead "$WORK/k97-stubborn" && echo y))"
+fi
+kill -KILL "$(cat "$WORK/k97-stubborn" 2>/dev/null)" 2>/dev/null || true
+
+echo "=== K98: a daemon that left the run's session survives the timeout ==="
+( cd "$REPO" && env PATH="$STUBDIR:$PATH" CLAUDIUS_CACHE_DIR="$WORK/cache-k98" \
+    CLAUDIUS_BUILD_LOCK_DIR="$WORK/locks-k98" CLAUDIUS_FORCE=1 CLAUDIUS_CARGO_TIMEOUT_SECONDS=2 STUB_SLEEP=60 \
+    STUB_DAEMON_PID="$WORK/k98-daemon" STUB_CHILD_PID="$WORK/k98-child" \
+    timeout -k 1 60 "$BASHBIN" "$WRAPPER" test --k98 ) >/dev/null 2>&1
+RC=$?
+if [ "$RC" = 124 ] && [ -s "$WORK/k98-daemon" ] && ! pid_dead "$WORK/k98-daemon" && pid_dead "$WORK/k98-child"; then
+  ok "K98 setsid daemon kept running; the in-session child was stopped"
+else
+  bad "K98 (rc=$RC daemon_alive=$(pid_dead "$WORK/k98-daemon" || echo y) child_dead=$(pid_dead "$WORK/k98-child" && echo y))"
+fi
+kill -KILL "$(cat "$WORK/k98-daemon" 2>/dev/null)" 2>/dev/null || true
+
+echo "=== K99: a failing ps does not end the timer ==="
+PSDIR="$WORK/flaky-ps"; mkdir -p "$PSDIR"
+REAL_PS=$(command -v ps)
+cat > "$PSDIR/ps" <<PSEOF
+#!/usr/bin/env bash
+# Fails the first \$PS_FAIL_TIMES single-process queries, then behaves.
+n=\$(cat "\$PS_FAIL_COUNTER" 2>/dev/null || echo 0)
+if [[ " \$* " == *" -p "* ]] && (( n < PS_FAIL_TIMES )); then echo \$((n + 1)) > "\$PS_FAIL_COUNTER"; exit 1; fi
+exec "$REAL_PS" "\$@"
+PSEOF
+chmod +x "$PSDIR/ps"
+start=$(date +%s)
+( cd "$REPO" && env PATH="$PSDIR:$STUBDIR:$PATH" CLAUDIUS_CACHE_DIR="$WORK/cache-k99" CLAUDIUS_PROC_ROOT="$WORK/no-proc" \
+    CLAUDIUS_BUILD_LOCK_DIR="$WORK/locks-k99" CLAUDIUS_FORCE=1 CLAUDIUS_CARGO_TIMEOUT_SECONDS=4 STUB_SLEEP=20 \
+    PS_FAIL_TIMES=2 PS_FAIL_COUNTER="$WORK/k99-count" timeout -k 1 60 "$BASHBIN" "$WRAPPER" test --k99 ) >/dev/null 2>&1
+RC=$?; took=$(( $(date +%s) - start ))
+if [ "$RC" = 124 ] && (( took < 15 )) && [ "$(cat "$WORK/k99-count" 2>/dev/null)" = 2 ]; then
+  ok "K99 two failed ps calls were retried; Cargo was stopped at the limit (${took}s)"
+else
+  bad "K99 (rc=$RC took=${took}s ps_failures=$(cat "$WORK/k99-count" 2>/dev/null))"
 fi
 
 echo ""
