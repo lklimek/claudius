@@ -3,7 +3,8 @@
 
 A round is one distinct `commit_id` among submitted reviews by anyone but the PR
 author that are CHANGES_REQUESTED, or COMMENTED with a non-blank body or an inline
-comment. Prints the tracking line `review_rounds: <N> @ <head sha>`. Read-only.
+comment that is not a thread reply. Prints the tracking line
+`review_rounds: <N> @ <head sha>`. Read-only.
 """
 
 from __future__ import annotations
@@ -11,21 +12,10 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import subprocess
 import sys
-from typing import Callable, Iterable
+from typing import Iterable
 
-Runner = Callable[[list], "tuple[int, str, str]"]
-
-
-def run_gh(args: list) -> tuple[int, str, str]:
-    try:
-        p = subprocess.run(
-            ["gh", *args], capture_output=True, text=True, timeout=120, check=False
-        )
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return 1, "", str(e)
-    return p.returncode, p.stdout, p.stderr
+from pr_watch import Runner, run_gh
 
 
 def count_rounds(author: str, reviews: Iterable[dict], inline_ids: set) -> int:
@@ -39,7 +29,8 @@ def count_rounds(author: str, reviews: Iterable[dict], inline_ids: set) -> int:
             and (bool((r.get("body") or "").strip()) or r.get("id") in inline_ids)
         )
         if qualifies:
-            heads.add(r.get("commit_id"))
+            # GitHub nulls `commit_id` once the commit is gone; keep such rounds apart.
+            heads.add(r.get("commit_id") or ("review", r.get("id")))
     return len(heads)
 
 
@@ -53,7 +44,8 @@ def _api(gh: Runner, path: str, jq: str, paginate: bool) -> list:
     if rc != 0:
         raise GhError(f"gh api {path}: {(err.strip() or 'no output').splitlines()[0]}")
     try:
-        return [json.loads(ln) for ln in out.splitlines() if ln.strip()]
+        # gh writes one JSON value per "\n"; str.splitlines() would also split U+0085.
+        return [json.loads(ln) for ln in out.split("\n") if ln.strip()]
     except ValueError as e:
         raise GhError(f"gh api {path}: unparseable output ({e})") from e
 
@@ -77,7 +69,12 @@ def main(argv: list | None = None, gh: Runner = run_gh) -> int:
             True,
         )
         inline = set(
-            _api(gh, f"{base}/comments", ".[] | .pull_request_review_id", True)
+            _api(
+                gh,
+                f"{base}/comments",
+                ".[] | select(.in_reply_to_id == null) | .pull_request_review_id",
+                True,
+            )
         )
         line = f"review_rounds: {count_rounds(pr['author'], reviews, inline)} @ {pr['head']}"
     except GhError as e:
