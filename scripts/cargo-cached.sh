@@ -29,9 +29,11 @@
 # CLAUDIUS_MIN_FREE_GB (default 10, 0 = off): a real build exits 75 without
 # running Cargo when the target dir's filesystem has less free space.
 # CLAUDIUS_CARGO_TIMEOUT_SECONDS (default 3600, 0 = off) bounds Cargo's own run
-# time (slot waits excluded); on expiry its process tree gets TERM, then KILL,
-# and the wrapper exits 124 without recording. Cargo stays in the caller's
-# process group, so the caller's signals reach it as without a timer.
+# time (slot waits excluded); on expiry the run's processes (Cargo's tree and,
+# with /proc, whatever inherited the run's marker, except daemons that left the
+# session) get TERM, then KILL, and the wrapper exits 124 without recording.
+# Cargo stays in the caller's process group, so the caller's signals reach it as
+# without a timer.
 set -uo pipefail
 
 # A spawned agent's Bash tool can start with a PATH that omits ~/.cargo/bin
@@ -637,9 +639,10 @@ cargo_timeout_seconds() {
   printf '%s' "$(( 10#$t ))"
 }
 cargo_timeout=$(cargo_timeout_seconds)
-# The watchdog needs ps to prove whom it serves (see serving).
+# The watchdog needs ps for Cargo's tree and, without /proc, process identity.
 command -v ps >/dev/null 2>&1 || cargo_timeout=0
 wrapper_pid=$$
+proc_root=${CLAUDIUS_PROC_ROOT:-/proc}  # test hook: a missing dir takes the no-/proc path
 cargo_kill_grace=10
 timer_dir=""
 if (( cargo_timeout > 0 )); then
@@ -659,54 +662,95 @@ process_tree() {
   done
 }
 
-# Prints the parent PID of $1.
-parent_of() { ps -o ppid= -p "$1" 2>/dev/null | tr -d ' '; }
+# Sets pi_state, pi_ppid, pi_sid (empty without /proc) and pi_start for PID $1,
+# or fails. pi_start tells a reused PID apart. Reads /proc with builtins.
+proc_info() {
+  local line f=()
+  if [[ -r $proc_root/self/stat ]]; then
+    { read -r line < "$proc_root/$1/stat"; } 2>/dev/null || return 1
+    # Field 2 (comm) may hold spaces and parentheses: split after its last ')'.
+    read -ra f <<<"${line##*) }"
+    (( ${#f[@]} >= 20 )) || return 1
+    pi_state=${f[0]} pi_ppid=${f[1]} pi_sid=${f[3]} pi_start=${f[19]}
+  else
+    read -r pi_ppid pi_state pi_start < <(ps -o ppid= -o stat= -o lstart= -p "$1" 2>/dev/null) || return 1
+    [[ -n "$pi_start" ]] || return 1
+    pi_sid=""
+  fi
+}
 
-# True while Cargo still runs: it is the watchdog's ($1's) parent, which a reused
-# PID cannot fake (a process's children are reparented the moment it exits).
-serving() { [[ "$(parent_of "$1")" == "$cargo_pid" ]]; }
+# 0: $1's parent is $2; 1: provably another; 2: unknown. Only 1 is evidence, so
+# a failed read never ends the timer. A reused PID cannot fake parentage: a
+# process's children are reparented the moment it exits.
+parent_is() {
+  proc_info "$1" || return 2
+  [[ "$pi_ppid" == "$2" ]] || return 1
+}
 
-# Prints the PIDs of this run's processes, never the watchdog ($1). With /proc,
-# membership is the run marker Cargo's descendants inherit: it survives
-# reparenting and a reused PID never carries it. The process tree adds children
-# that dropped their environment, but only while Cargo provably still runs.
+# Prints "PID START" for each process of the run except the watchdog ($1):
+# carriers of the run marker (with /proc; survives reparenting, never on a
+# reused PID) and Cargo's tree while Cargo provably runs. Skips zombies and, with
+# /proc, other sessions: daemons such as a shared sccache server call setsid.
+# Process groups are not compared, as nextest gives each test its own.
 run_members() {
+  local pid
   {
-    if [[ -r /proc/self/environ ]]; then
-      grep -lzxF -- "CLAUDIUS_CARGO_RUN=$timer_dir" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3
+    if [[ -r $proc_root/self/environ ]]; then
+      grep -lzxF -- "CLAUDIUS_CARGO_RUN=$timer_dir" "$proc_root"/[0-9]*/environ 2>/dev/null | cut -d/ -f3
     fi
-    if serving "$1"; then process_tree "$cargo_pid" "$1"; fi
-  } | sort -u
+    if parent_is "$1" "$cargo_pid"; then process_tree "$cargo_pid" "$1"; fi
+  } | sort -u | while read -r pid; do
+    proc_info "$pid" || continue
+    [[ "$pi_state" == Z* ]] && continue
+    [[ -n "$run_sid" && "$pi_sid" != "$run_sid" ]] && continue
+    printf '%s %s\n' "$pid" "$pi_start"
+  done
+}
+
+# Fills targets with the PIDs in seen (PID -> start time) still alive with that
+# start time; fails when none is.
+live_seen() {
+  local pid
+  targets=()
+  for pid in "${!seen[@]}"; do
+    proc_info "$pid" && [[ "$pi_state" != Z* && "$pi_start" == "${seen[$pid]}" ]] && targets+=("$pid")
+  done
+  (( ${#targets[@]} ))
 }
 
 # Exits with Cargo; an orphaned Cargo (wrapper SIGKILLed) is still timed. Past
-# the limit: TERM each process of the run as it appears, KILL survivors after
-# the grace, repeating scans until one is empty (a fork lands in the next scan),
-# and report through $timer_dir/state, or remove it if the wrapper is gone.
+# the limit: TERM each member once as it appears, then KILL every member seen
+# that kept its start time plus new ones until none is left (a fork lands in
+# the next scan), and report through $timer_dir/state, or remove it if the
+# wrapper is gone.
 cargo_watchdog() {
-  local self=$BASHPID ticks=0 pid orphan=0 pids=() fresh=()
-  local -A termed=()
+  local self=$BASHPID ticks=0 pid start orphan=0 run_sid="" targets=()
+  local -A seen=()
   while (( ticks++ < cargo_timeout )); do
     sleep 1
+    parent_is "$self" "$cargo_pid"
     # Without a state file the wrapper needs nothing in $timer_dir.
-    serving "$self" || { rm -rf -- "$timer_dir"; return 0; }
+    if (( $? == 1 )); then rm -rf -- "$timer_dir"; return 0; fi
   done
-  [[ "$(parent_of "$cargo_pid")" == "$wrapper_pid" ]] || orphan=1
+  if proc_info "$self"; then run_sid=$pi_sid; fi
+  parent_is "$cargo_pid" "$wrapper_pid"
+  (( $? == 1 )) && orphan=1
   printf 'stopping\n' > "$timer_dir/state"
   for (( ticks = 0; ticks < cargo_kill_grace * 5; ticks++ )); do
-    mapfile -t pids < <(run_members "$self")
-    (( ${#pids[@]} )) || break
-    fresh=()
-    for pid in "${pids[@]}"; do
-      [[ -n "${termed[$pid]:-}" ]] || { termed[$pid]=1; fresh+=("$pid"); }
-    done
-    (( ${#fresh[@]} )) && kill -TERM "${fresh[@]}" 2>/dev/null
+    while read -r pid start; do
+      [[ -n "${seen[$pid]:-}" ]] && continue
+      seen[$pid]=$start
+      kill -TERM "$pid" 2>/dev/null
+    done < <(run_members "$self")
+    live_seen || break
     sleep 0.2
   done
   for (( ticks = 0; ticks < 50; ticks++ )); do
-    mapfile -t pids < <(run_members "$self")
-    (( ${#pids[@]} )) || break
-    kill -KILL "${pids[@]}" 2>/dev/null
+    while read -r pid start; do
+      [[ -n "${seen[$pid]:-}" ]] || seen[$pid]=$start
+    done < <(run_members "$self")
+    live_seen || break
+    kill -KILL "${targets[@]}" 2>/dev/null
     sleep 0.1
   done
   if (( orphan )); then rm -rf -- "$timer_dir"; else printf 'stopped\n' > "$timer_dir/state"; fi
