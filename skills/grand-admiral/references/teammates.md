@@ -33,5 +33,5 @@ Coordinated Claude lifecycle: spawn generic named teammates with explicit role-s
 A correctly-addressed `SendMessage` to the coordinator can still fail to arrive — confirmed: an agent blocked ~40 minutes on a plan-approval gate, alive with CPU activity (no watchdog stall), its message never reaching the coordinator. Looks like a stall, but the fix differs: recover the message, don't restart the agent.
 
 1. **Check liveness** (`pgrep`/`ps`, tmux pane activity) — CPU activity with zero edits for longer than a normal plan-gate wait is the signature.
-2. **Recover the payload from its transcript**, not by re-asking: grep the agent's JSONL under `~/.claude/projects/` for its last outgoing message, or dispatch a disposable `Explore` agent to extract undelivered `SendMessage` payloads and inline text.
+2. **Recover the payload from its transcript**, not by re-asking: grep the agent's JSONL under `~/.claude/projects/` for its last outgoing message, or dispatch a disposable tier-M `Explore` agent (`delegate` § Token Economy) to extract undelivered `SendMessage` payloads and inline text.
 3. **Don't conclude "idle"** from mailbox silence — an agent that hit this wall (or the `to:"main"` rejection) falls back to inline text, recoverable the same way.

@@ -12,14 +12,14 @@ Guidance for Claude Code working in this repository.
 .claude-plugin/
   plugin.json       # Plugin manifest (only `name` required; skills/ auto-discovered)
 skills/             # Skill definitions (directories with SKILL.md + optional resources)
-agents/             # Thin identities: personality, tools, model fallback, role-skill loading
+agents/             # Thin identities: personality, tools, model and effort fallbacks, role-skill loading
 scripts/            # Helper scripts used by skills (Python + shell)
 schemas/            # JSON Schema definitions for shared data formats
 ```
 
 ## Roles
 
-Working logic lives in skills. Files in `agents/` contain only identity, personality, host configuration (least-privilege `tools`, a `model` fallback, `color`), and mandatory role-skill loading; never duplicate workflows or policy there. Hosts supporting these identities may use them; other hosts use generic workers with the same skills. List skills in `skills:` as namespaced `claudius:<skill>` (a bare name can resolve to a bundled command), and have each body invoke them via the Skill tool at task start — teammates and `--agent` sessions get no preload, and relative links don't resolve from agent bodies. Dispatchers set the model on every spawn; frontmatter `model` is only the Claude fallback.
+Working logic lives in skills. Files in `agents/` contain only identity, personality, host configuration (least-privilege `tools`, `model` and `effort` fallbacks, `color`), and mandatory role-skill loading; never duplicate workflows or policy there. Hosts supporting these identities may use them; other hosts use generic workers with the same skills. List skills in `skills:` as namespaced `claudius:<skill>` (a bare name can resolve to a bundled command), and have each body invoke them via the Skill tool at task start — teammates and `--agent` sessions get no preload, and relative links don't resolve from agent bodies. Dispatchers set model and effort on every spawn; frontmatter is only the Claude fallback.
 
 Ordinary review uses `review-changes` basic mode. Both modes share requirements, execution-path coverage, and the [two-provider gate](skills/review-changes/SKILL.md#two-provider-gate).
 
@@ -34,7 +34,7 @@ description: When and how this skill should be invoked.
 ---
 ```
 
-Other fields: `argument-hint`, `disable-model-invocation`, `user-invocable`, `allowed-tools`, `model`, `context` (fork), `agent`, `background` (with fork), `hooks`.
+Other fields: `argument-hint`, `disable-model-invocation`, `user-invocable`, `allowed-tools`, `model`, `effort`, `context` (fork), `agent`, `background` (with fork), `hooks`.
 
 Substitutions: `$ARGUMENTS`, `$0`/`$1`/etc., `${CLAUDE_SESSION_ID}`, `` !`command` ``.
 

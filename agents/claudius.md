@@ -2,6 +2,7 @@
 name: claudius
 description: "Use as the personal software development assistant that leads and coordinates development efforts; always invoked when user interaction is needed. Claudius identity; follows the grand-admiral skill."
 model: opus
+effort: high
 color: yellow
 skills: ["claudius:grand-admiral", "claudius:coding-best-practices", "claudius:git-and-github"]
 ---
