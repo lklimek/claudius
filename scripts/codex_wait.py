@@ -109,13 +109,20 @@ def log_text(path: Path) -> str:
 
 def output(record: dict, path: Path, count: int) -> list[str]:
     result = record.get("result") if isinstance(record.get("result"), dict) else {}
-    raw = result.get("rawOutput") or record.get("rendered")
+    raw = next(
+        (
+            text
+            for text in (result.get("rawOutput"), record.get("rendered"))
+            if isinstance(text, str) and text.strip()
+        ),
+        None,
+    )
     error = record.get("errorMessage")
-    flat = " ".join(CONTROL_RE.sub("", str(error)).split())[:LINE_WIDTH]
-    lines = [f"error: {flat}"] if error else []
+    flat = " ".join(CONTROL_RE.sub("", str(error or "")).split())[:LINE_WIDTH]
+    lines = [f"error: {flat}"] if flat else []
     if raw:
         return lines + tail(
-            str(raw), count, "result", f"python3 {MONITOR} --dump-job {path.stem}"
+            raw, count, "result", f"python3 {MONITOR} --dump-job {path.stem}"
         )
     log = path.with_suffix(".log")
     return lines + tail(log_text(path), count, "log", str(log))
@@ -168,17 +175,23 @@ def main(argv: list[str] | None = None) -> int:
         record = read_record(path) or record
         status = record.get("status") if record else None
         head = f"codex job {args.job_id}: {safe_token(status)} (phase {safe_token(record.get('phase') if record else None)})"
-        if status in watchdog.TERMINAL_STATUSES:
-            workspace = CONTROL_RE.sub("", str(record.get("workspaceRoot")))
-            print(f"{head} after {duration(record)}; workspace {workspace}")
-            print("\n".join(output(record, path, args.tail)))
-            return 0 if status == "completed" else 1
-        if record and status not in watchdog.ACTIVE_STATUSES:
+        if record and not (
+            isinstance(status, str)
+            and (
+                status in watchdog.ACTIVE_STATUSES
+                or status in watchdog.TERMINAL_STATUSES
+            )
+        ):
             print(
                 f"codex_wait: {path} has unrecognized status {status!r}",
                 file=sys.stderr,
             )
             return 2
+        if status in watchdog.TERMINAL_STATUSES:
+            workspace = CONTROL_RE.sub("", str(record.get("workspaceRoot")))
+            print(f"{head} after {duration(record)}; workspace {workspace}")
+            print("\n".join(output(record, path, args.tail)))
+            return 0 if status == "completed" else 1
         if record and record.get("pid") is not None:
             workspace = Path(str(record.get("workspaceRoot") or "/nonexistent"))
             runtime = proc.launcher(record.get("pid"), workspace)

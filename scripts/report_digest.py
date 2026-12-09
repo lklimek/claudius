@@ -107,15 +107,7 @@ def ordered_findings(report: dict) -> list[tuple[int, dict]]:
         for section in report.get("findings", [])
         for f in section.get("findings", [])
     ]
-    rank = {
-        mc: i
-        for i, mc in enumerate(
-            ["blocking", "disputed", "non_blocking", "out_of_scope_follow_up"]
-        )
-    }
-    rows.sort(
-        key=lambda r: (rank.get(r[1].get("merge_class"), len(rank)), -r[0], r[1]["id"])
-    )
+    rows.sort(key=lambda r: (r[1].get("merge_class") != "blocking", -r[0], r[1]["id"]))
     return rows
 
 
@@ -151,7 +143,9 @@ def digest(
                 "coverage not verified (required reviewer or provider evidence missing)"
             )
         warnings.append(f"review {coverage_state}")
-    verdict = summary.get("verdict_action") or summary.get("verdict_text")
+    verdict = (summary.get("verdict_action") or "").strip() or (
+        summary.get("verdict_text") or ""
+    ).strip()
     if not verdict:
         warnings.append("report states no verdict")
 
@@ -288,7 +282,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         return 1
 
-    if args.head:
+    if args.head is not None:
         head = (
             args.head if SHA_RE.match(args.head) else git_commit(args.repo, args.head)
         )

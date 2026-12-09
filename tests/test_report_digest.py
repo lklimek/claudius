@@ -348,3 +348,40 @@ def test_missing_verdict_is_flagged(tmp_path):
 def test_help_lists_exit_codes():
     code, out, _ = run("--help")
     assert code == 0 and "Exit codes" in out and "3 " in out
+
+
+def test_ordering_is_blocking_first_then_severity_only(tmp_path):
+    findings = [
+        finding("CODE-001", "blocking low", 0.1, 0.1, "blocking"),
+        finding("CODE-002", "disputed low", 0.1, 0.1, "disputed"),
+        finding("CODE-003", "critical", 1.0, 1.0, "non_blocking"),
+    ]
+    path = write(tmp_path / "report.json", report(findings))
+    code, out, _ = run(path, "--head", SHA, "--top", "2")
+    rows = [line.split()[0] for line in out.splitlines() if line.startswith("  CODE-")]
+    assert rows == ["CODE-001", "CODE-003"]
+
+
+def test_blank_verdict_action_falls_back_to_verdict_text(tmp_path):
+    data = report([finding("CODE-001")])
+    data["executive_summary"]["verdict_action"] = "  \t "
+    data["executive_summary"]["verdict_text"] = "Approve"
+    path = write(tmp_path / "report.json", data)
+    code, out, _ = run(path, "--head", SHA)
+    assert code == 0 and "verdict: Approve" in out
+
+
+def test_blank_verdicts_are_no_verdict(tmp_path):
+    data = report([finding("CODE-001")])
+    data["executive_summary"]["verdict_action"] = " "
+    data["executive_summary"]["verdict_text"] = "\n"
+    path = write(tmp_path / "report.json", data)
+    code, out, _ = run(path, "--head", SHA)
+    assert code == 3 and "states no verdict" in out
+
+
+def test_blank_head_is_an_error_not_the_default(tmp_path):
+    head = git_repo(tmp_path / "repo")
+    path = write(tmp_path / "report.json", report([finding("CODE-001")], commit=head))
+    code, out, _ = run(path, "-C", tmp_path / "repo", "--head", "")
+    assert code == 2 and out == ""

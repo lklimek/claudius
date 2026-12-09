@@ -274,3 +274,40 @@ def test_non_finite_durations_are_rejected(home, tmp_path, flag, value):
 def test_help_lists_exit_codes(home):
     code, out, _ = run(home, "--help")
     assert code == 0 and "124" in out and "Exit codes" in out
+
+
+@pytest.mark.parametrize("status", [[], {"s": 1}, 7, None])
+def test_non_string_status_is_unknown(home, tmp_path, status):
+    job(store(home), tmp_path, status=status)
+    code, out, err = run(home, JOB, "--timeout", "1")
+    assert code == 2 and "unrecognized status" in err
+
+
+def test_blank_raw_output_falls_back_to_rendered(home, tmp_path):
+    job(
+        store(home),
+        tmp_path,
+        status="completed",
+        result={"rawOutput": "  \n "},
+        rendered="rendered text",
+    )
+    code, out, _ = run(home, JOB)
+    assert code == 0 and "rendered text" in out
+
+
+def test_blank_result_falls_back_to_log(home, tmp_path):
+    job(
+        store(home),
+        tmp_path,
+        status="completed",
+        result={"rawOutput": " "},
+        log="log line\n",
+    )
+    code, out, _ = run(home, JOB)
+    assert code == 0 and "log line" in out
+
+
+def test_blank_error_message_prints_no_error_line(home, tmp_path):
+    job(store(home), tmp_path, status="failed", errorMessage=" \n\t")
+    code, out, _ = run(home, JOB)
+    assert code == 1 and "error:" not in out
