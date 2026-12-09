@@ -398,6 +398,10 @@ def test_multiple_push_urls_are_refused(repo: dict, capsys) -> None:
         "https://github.com.example.invalid/o/r.git",
         "git@notgithub.com:o/r.git",
         "https://github.com/o/r/extra",
+        "https://evil.invalid#@github.com/o/r",
+        "https://evil.invalid?@github.com/o/r",
+        "https://evil.invalid\\@github.com/o/r",
+        "ssh://evil.invalid#@github.com/o/r",
     ],
 )
 def test_pr_remote_must_be_exactly_github(repo: dict, capsys, url: str) -> None:
@@ -499,4 +503,18 @@ def test_refuses_during_bisect(repo: dict, capsys) -> None:
     before = remote(repo)
     code, out = run(capsys, repo)
     assert code == gp.EXIT_REFUSED and "bisect in progress" in out
+    assert remote(repo) == before
+
+
+def test_same_repo_pr_base_is_fetched_from_the_push_url(repo: dict, capsys) -> None:
+    work = repo["work"]
+    stale = bare_copy(repo, "stale.git")  # fetch URL: an old copy of o/r
+    git(work, "config", "remote.origin.pushurl", "https://github.com/o/r")
+    git(work, "config", "remote.origin.url", str(stale))
+    git(repo["tmp"], "clone", "-q", str(repo["origin"]), "other")
+    commit(repo["tmp"] / "other", "b.txt", "b\n", "target base moved")
+    git(repo["tmp"] / "other", "push", "-q", "origin", "main")
+    before = remote(repo)
+    code, out = run(capsys, repo, "--pr", "7")
+    assert code == gp.EXIT_REFUSED and "not an ancestor" in out
     assert remote(repo) == before

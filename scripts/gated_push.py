@@ -48,7 +48,8 @@ from origin_freshness import git_env
 EXIT_OK, EXIT_REFUSED, EXIT_HOLD, EXIT_PUSH_FAILED = 0, 1, 3, 4
 GATE_IDLE, GATE_REVIEWING = 0, 3  # pr_watch.py gate exit codes
 GITHUB_URL = re.compile(
-    r"(?:(?:https?|ssh|git)://(?:[^@/]+@)?github\.com(?::\d+)?/|(?:[^@/:]+@)?github\.com:)"
+    r"(?:(?:https?|ssh|git)://(?:[A-Za-z0-9_.~!$&'()*+,;=:%-]+@)?github\.com(?::\d+)?/"
+    r"|(?:[A-Za-z0-9_.~!$&'()*+,;=%-]+@)?github\.com:)"
     r"([A-Za-z0-9-]+)/([A-Za-z0-9._-]+?)(?:\.git)?/?",
     re.I,
 )
@@ -270,10 +271,10 @@ def check(args: argparse.Namespace, gh: Runner, gate: Runner) -> tuple[list, dic
     source = fetch_from = args.remote
     tracking = f"refs/remotes/{args.remote}/{base}"
     refspec = f"+refs/heads/{base}:{tracking}"
-    if info and info["repo"].lower() != info["head_repo"].lower():
-        # fork PR: the base lives in the target repository, not the push remote
+    if info:  # the PR base lives in its target repository
         source, tracking, refspec = info["repo"], "FETCH_HEAD", f"refs/heads/{base}"
-        fetch_from = f"https://github.com/{source}"
+        same_repo = info["repo"].lower() == info["head_repo"].lower()
+        fetch_from = url if same_repo else f"https://github.com/{source}"
     try:
         git(cwd, "fetch", "--quiet", fetch_from, refspec, timeout=args.timeout)
     except GitError as exc:
