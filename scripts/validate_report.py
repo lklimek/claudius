@@ -377,6 +377,19 @@ def check_consistency(report: dict) -> list[str]:
     return warnings
 
 
+def schema_errors(report, schema: dict) -> list:
+    """Schema violations of ``report``, ordered by path."""
+    validator_cls = jsonschema.validators.validator_for(schema)
+    # Enable format validation (e.g., "uri", "date", "date-time") so that
+    # format keywords are enforced, not just treated as annotations.
+    try:
+        checker = jsonschema.FormatChecker()
+    except Exception:
+        checker = None
+    validator = validator_cls(schema, format_checker=checker)
+    return sorted(validator.iter_errors(report), key=lambda e: list(e.absolute_path))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Validate report JSON against schema.")
     parser.add_argument("report", help="Path to report JSON file")
@@ -484,15 +497,7 @@ def main() -> int:
         )
         return 1
 
-    validator_cls = jsonschema.validators.validator_for(schema)
-    # Enable format validation (e.g., "uri", "date", "date-time") so that
-    # format keywords are enforced, not just treated as annotations.
-    try:
-        checker = jsonschema.FormatChecker()
-    except Exception:
-        checker = None
-    validator = validator_cls(schema, format_checker=checker)
-    errors = sorted(validator.iter_errors(report), key=lambda e: list(e.absolute_path))
+    errors = schema_errors(report, schema)
 
     if not errors and not args.producer:
         row_errors = comment_assessment_errors(report, ids)

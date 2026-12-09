@@ -97,30 +97,7 @@ For a direct dispatch, `workspaceRoot` is exactly the `--cwd` passed to `task` �
 
 ## Monitoring Loop
 
-Arm as a `Bash` `run_in_background` call on the job's own `state/<workspace-slug>-<hash>/jobs/<job-id>.json` — a job-specific completion signal needing no team/session discovery. It cross-checks a populated `pid` with `ps -p <pid>` on every poll; a missing process while the record says `running` is a crash signal:
-
-```bash
-while true; do
-  read -r status pid < <(python3 -c "
-import json
-try:
-    d = json.load(open('state/<workspace-slug>-<hash>/jobs/<job-id>.json'))
-except Exception:
-    d = {}
-print(d.get('status', 'unknown'), d.get('pid') or '')
-") || { sleep 20; continue; }
-  case "$status" in
-    completed|failed|cancelled|canceled) exit 0 ;;
-  esac
-  if [ -n "$pid" ] && ! ps -p "$pid" >/dev/null; then
-    echo "Codex job <job-id> reports $status but pid $pid is not alive" >&2
-    exit 1
-  fi
-  sleep 20
-done
-```
-
-The loop is itself a backgrounded Bash call and inherits the silent-kill risk below (§ Harness Kills of a Backgrounded Task) — periodically confirm it's alive.
+Wait with `python3 <plugin-root>/scripts/codex_wait.py <job-id>`: it reads the job's own `jobs/<job-id>.json` in any Codex store (no cwd, team or session discovery), checks a populated `pid` on every poll, and prints status, duration and a bounded result or log tail; exit 0 only for `completed` (`--help` lists the rest). Never parse the `codex-companion.mjs status` text table: its column order differs between running and finished jobs. The default timeout fits a foreground Bash call; for longer jobs run it as `run_in_background` with a larger `--timeout`. A backgrounded waiter inherits the silent-kill risk below (§ Harness Kills of a Backgrounded Task) — periodically confirm it's alive.
 
 ## Same-`--cwd` Collisions
 
