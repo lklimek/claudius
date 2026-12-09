@@ -69,6 +69,18 @@
 #   K64 late orphan writes          -> recorded log and replay stay stable
 #   K65 failed log snapshot          -> preserve Cargo verdict without a record
 #   K66 cancelled output capture     -> caller receives EOF while admission stays busy
+#   K67 dirty run                  -> record carries tree, dirty:true, head (parent)
+#   K68 same content committed     -> same key, REPLAY (key is content, not HEAD)
+#   K69 clean run                  -> record dirty:false, tree == HEAD^{tree}
+#   K70 mid-merge edits/revert     -> key follows content; staging keeps the key
+#   K71 --manifest-path A vs B     -> isolation follows the manifest, not $PWD
+#   K72 --manifest-path B changed  -> cache MISS (key follows B's tree)
+#   K73 non-git caller, manifest B -> still ledgered against B (REPLAY)
+#   K74 non-git workspace          -> isolated per workspace root, no ledger, one note
+#   K75 non-git workspace          -> takes a build slot
+#   K76 introspection subcommands  -> plain stdout, isolated target, no ledger/slot
+#   K77 fast clippy, auto-isolated -> not flagged as fake green
+#   K78 fast clippy, explicit dir  -> flagged with clippy guidance, also on replay
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -110,9 +122,11 @@ if [ "${1:-}" = metadata ]; then
   fi
   [ "${STUB_METADATA_SLEEP:-0}" != 0 ] && sleep "${STUB_METADATA_SLEEP}"
   [ "${STUB_NO_METADATA:-0}" = 1 ] && exit 0   # emit nothing => canonical empty
-  echo "{\"target_directory\":\"${STUB_TARGET_DIR:-$HOME/target}\"}"
+  echo "{\"target_directory\":\"${STUB_TARGET_DIR:-$HOME/target}\",\"env_target\":\"${CARGO_TARGET_DIR:-}\"}"
   exit 0
 fi
+# Workspace-root probe for non-git directories; like metadata, not a real run.
+if [ "${1:-}" = locate-project ]; then echo "${STUB_LOCATE:-$PWD/Cargo.toml}"; exit 0; fi
 # "<START|END> <label> <epoch-ms>" into the shared marker file. flock keeps
 # concurrent writers apart where it exists; K51 deliberately runs without it and
 # relies on O_APPEND atomicity for these short lines.
@@ -1417,6 +1431,187 @@ if (
   ok "K66 captured output closed before the admission lock was released"
 else
   bad "K66 captured output did not return promptly after wrapper TERM"
+fi
+
+# --- Content-derived key and record (working-tree OID) -----------------------
+mkrepo() {  # $1=dir: fresh repo with one commit
+  mkdir -p "$1" && git -C "$1" init -q && git -C "$1" config user.email t@example.com \
+    && git -C "$1" config user.name t && git -C "$1" config core.hooksPath /dev/null \
+    && echo "fn main() {}" > "$1/src.rs" \
+    && git -C "$1" add -A && git -C "$1" commit -qm init
+}
+last_record() { tail -1 "$1/ledger/records.jsonl"; }
+run_in() {  # $1=dir $2=cache dir, rest=args; stdout+stderr in OUT
+  local dir="$1" cache="$2"; shift 2
+  OUT=$(cd "$dir" && CLAUDIUS_FORCE=0 CLAUDIUS_CACHE_DIR="$cache" env PATH="$STUBDIR:$PATH" \
+        "$BASHBIN" "$WRAPPER" "$@" 2>&1); RC=$?
+}
+
+echo "=== K67: a dirty run records its tree, dirty:true and the parent head ==="
+TREPO="$WORK/repo-tree"; TCACHE="$WORK/cache-tree"; mkrepo "$TREPO"
+parent=$(git -C "$TREPO" rev-parse HEAD)
+echo "fn main() { changed(); }" > "$TREPO/src.rs"; echo "new" > "$TREPO/added.rs"
+run_in "$TREPO" "$TCACHE" test --k67
+rec=$(last_record "$TCACHE")
+git -C "$TREPO" add -A && git -C "$TREPO" commit -qm change
+committed_tree=$(git -C "$TREPO" rev-parse 'HEAD^{tree}')
+if [ "$(jq -r .dirty <<<"$rec")" = true ] && [ "$(jq -r .head <<<"$rec")" = "$parent" ] \
+   && [ "$(jq -r .tree <<<"$rec")" = "$committed_tree" ] && grep -q "tree $committed_tree" <<<"$OUT"; then
+  ok "K67 dirty record names the tested tree (= later commit's tree), dirty:true, parent head"
+else
+  bad "K67 (rec=$rec committed_tree=$committed_tree out='${OUT//$'\n'/ }')"
+fi
+
+echo "=== K68: committing unchanged content keeps the key (replay, no re-run) ==="
+BEFORE=$(counter)
+run_in "$TREPO" "$TCACHE" test --k67
+if [ "$(counter)" = "$BEFORE" ] && grep -q "CACHED verification" <<<"$OUT" \
+   && grep -q "tree $committed_tree" <<<"$OUT"; then
+  ok "K68 same content after commit replays the dirty run's record"
+else
+  bad "K68 (counter=$(counter) before=$BEFORE out='${OUT//$'\n'/ }')"
+fi
+
+echo "=== K69: a clean run records dirty:false and the HEAD tree ==="
+OUT=$(cd "$TREPO" && CLAUDIUS_FORCE=1 CLAUDIUS_CACHE_DIR="$TCACHE" env PATH="$STUBDIR:$PATH" \
+      "$BASHBIN" "$WRAPPER" test --k67 2>&1)
+rec=$(last_record "$TCACHE")
+if [ "$(jq -r .dirty <<<"$rec")" = false ] && [ "$(jq -r .tree <<<"$rec")" = "$committed_tree" ] \
+   && [ "$(jq -r .head <<<"$rec")" = "$(git -C "$TREPO" rev-parse HEAD)" ]; then
+  ok "K69 clean record: dirty:false, tree == HEAD^{tree}"
+else
+  bad "K69 (rec=$rec)"
+fi
+
+echo "=== K70: mid-merge, the key follows content and staging keeps it ==="
+MREPO="$WORK/repo-merge"; MCACHE="$WORK/cache-merge"; mkrepo "$MREPO"
+(
+  cd "$MREPO" && git checkout -qb other && echo "other" > src.rs && git commit -qam o \
+    && git checkout -q - && echo "ours" > src.rs && git commit -qam m
+  git merge other >/dev/null 2>&1
+  true
+)
+k70() { run_in "$MREPO" "$MCACHE" test --k70; }
+k70; c_conflict=$(counter)
+echo "resolved" > "$MREPO/src.rs"; k70; c_resolved=$(counter)
+echo "broken" > "$MREPO/src.rs"; k70; c_broken=$(counter)
+echo "resolved" > "$MREPO/src.rs"; k70; c_revert=$(counter); out_revert=$OUT
+git -C "$MREPO" add src.rs; k70; c_staged=$(counter)
+if [ "$c_resolved" = "$((c_conflict + 1))" ] && [ "$c_broken" = "$((c_resolved + 1))" ] \
+   && [ "$c_revert" = "$c_broken" ] && [ "$c_staged" = "$c_broken" ] \
+   && grep -q "CACHED verification" <<<"$out_revert"; then
+  ok "K70 conflict edits miss, reverting replays, staging the resolution keeps the key"
+else
+  bad "K70 (counts $c_conflict/$c_resolved/$c_broken/$c_revert/$c_staged out='${out_revert//$'\n'/ }')"
+fi
+
+# --- --manifest-path anchors git state and isolation --------------------------
+MA="$WORK/manifest-a"; MB="$WORK/manifest-b"; MC="$WORK/manifest-caller"; MCACHE2="$WORK/cache-manifest"
+mkrepo "$MA"; mkrepo "$MB"; mkrepo "$MC"
+stub_tgt() { sed -n 's/^STUB_TGT=//p' <<<"$1" | head -1; }
+
+echo "=== K71: --manifest-path from another checkout isolates per manifest checkout ==="
+run_in "$MC" "$MCACHE2" build --manifest-path "$MA/Cargo.toml"; tgt_a=$(stub_tgt "$OUT")
+run_in "$MC" "$MCACHE2" build --manifest-path="$MB/Cargo.toml"; tgt_b=$(stub_tgt "$OUT")
+run_in "$MB" "$MCACHE2" build --k71-own; tgt_b_own=$(stub_tgt "$OUT")
+if [ -n "$tgt_a" ] && [ "$tgt_a" != "$tgt_b" ] && [ "$tgt_b" = "$tgt_b_own" ]; then
+  ok "K71 A and B get their own target dirs; B's matches a build run inside B"
+else
+  bad "K71 (a=$tgt_a b=$tgt_b b_own=$tgt_b_own)"
+fi
+
+echo "=== K72: a change in the manifest's checkout busts the key ==="
+run_in "$MC" "$MCACHE2" test --manifest-path "$MB/Cargo.toml"
+BEFORE=$(counter)
+echo "fn main() { b(); }" > "$MB/src.rs"
+run_in "$MC" "$MCACHE2" test --manifest-path "$MB/Cargo.toml"
+if [ "$(counter)" = "$((BEFORE + 1))" ] && ! grep -q "CACHED verification" <<<"$OUT"; then
+  ok "K72 editing B misses even though the caller's checkout is unchanged"
+else
+  bad "K72 (counter=$(counter) before=$BEFORE out='${OUT//$'\n'/ }')"
+fi
+
+echo "=== K73: a non-git caller still keys a manifest in a checkout ==="
+NGCALLER="$WORK/nogit-caller"; mkdir -p "$NGCALLER"
+BEFORE=$(counter)
+run_in "$NGCALLER" "$MCACHE2" test --manifest-path "$MB/Cargo.toml"
+if [ "$(counter)" = "$BEFORE" ] && grep -q "CACHED verification" <<<"$OUT"; then
+  ok "K73 non-git caller replays B's record (git state follows the manifest)"
+else
+  bad "K73 (counter=$(counter) before=$BEFORE out='${OUT//$'\n'/ }')"
+fi
+
+# --- Non-git workspaces (e.g. git archive exports) ----------------------------
+EXPORT="$WORK/export"; mkdir -p "$EXPORT/member"; EXPORT=$(cd "$EXPORT" && pwd -P)
+NGCACHE="$WORK/cache-nogit"; NGLOCKS="$WORK/locks-nogit"
+exp_tgt="$STUB_TARGET_DIR/claudius-checkouts/$(printf '%s' "$EXPORT" | sha256sum | cut -c1-16)"
+run_nogit() {  # $1=dir, rest=args
+  local dir="$1"; shift
+  OUT=$(cd "$dir" && CLAUDIUS_FORCE=0 CLAUDIUS_CACHE_DIR="$NGCACHE" CLAUDIUS_BUILD_LOCK_DIR="$NGLOCKS" \
+        STUB_LOCATE="$EXPORT/Cargo.toml" env PATH="$STUBDIR:$PATH" "$BASHBIN" "$WRAPPER" "$@" 2>&1); RC=$?
+}
+
+echo "=== K74: a non-git workspace is isolated per workspace root and never ledgered ==="
+BEFORE=$(counter)
+run_nogit "$EXPORT/member" test --k74; tgt1=$(stub_tgt "$OUT"); out1=$OUT
+run_nogit "$EXPORT" test --k74; tgt2=$(stub_tgt "$OUT")
+if [ "$(counter)" = "$((BEFORE + 2))" ] && [ "$tgt1" = "$exp_tgt" ] && [ "$tgt2" = "$exp_tgt" ] \
+   && [ ! -e "$NGCACHE/ledger/records.jsonl" ] && [ "$(grep -c 'not a git checkout' <<<"$out1")" = 1 ] \
+   && ! grep -q "CACHED verification" <<<"$OUT"; then
+  ok "K74 both runs executed in $exp_tgt with no ledger record and one note"
+else
+  bad "K74 (counter=$(counter) before=$BEFORE tgt1=$tgt1 tgt2=$tgt2 want=$exp_tgt out='${out1//$'\n'/ }')"
+fi
+
+echo "=== K75: a non-git workspace build takes a build slot ==="
+if grep -qs "checkout=$EXPORT " "$NGLOCKS"/build-slot-*.lock; then
+  ok "K75 build slot records the non-git workspace"
+else
+  bad "K75 (slots='$(cat "$NGLOCKS"/build-slot-*.lock 2>/dev/null)')"
+fi
+
+# --- Introspection subcommands pass through ----------------------------------
+echo "=== K76: introspection subcommands keep stdout clean, isolated, unrecorded ==="
+PCACHE="$WORK/cache-pass"; PLOCKS="$WORK/locks-pass"
+k76_ok=1
+meta=$(cd "$REPO" && CLAUDIUS_CACHE_DIR="$PCACHE" CLAUDIUS_BUILD_LOCK_DIR="$PLOCKS" \
+       env PATH="$STUBDIR:$PATH" "$BASHBIN" "$WRAPPER" metadata --format-version 1 --no-deps 2>/dev/null)
+if [ "$(wc -l <<<"$meta")" != 1 ] || [[ "$(jq -r .env_target <<<"$meta" 2>/dev/null)" != "$STUB_TARGET_DIR/claudius-checkouts/"* ]]; then
+  k76_ok=0; echo "    metadata stdout: $meta"
+fi
+for sub in locate-project pkgid read-manifest tree verify-project; do
+  out=$(cd "$REPO" && CLAUDIUS_CACHE_DIR="$PCACHE" CLAUDIUS_BUILD_LOCK_DIR="$PLOCKS" \
+        env PATH="$STUBDIR:$PATH" "$BASHBIN" "$WRAPPER" "$sub" 2>/dev/null)
+  if grep -qE '^(===|claudius:|!!!)' <<<"$out"; then k76_ok=0; echo "    $sub stdout: $out"; fi
+done
+if (( k76_ok )) && [ ! -e "$PCACHE/ledger/records.jsonl" ] && ! ls "$PLOCKS"/build-slot-*.lock >/dev/null 2>&1; then
+  ok "K76 metadata is pure JSON with the isolated target; no framing, record or slot"
+else
+  bad "K76 (records=$(cat "$PCACHE/ledger/records.jsonl" 2>/dev/null | wc -l) slots=$(ls "$PLOCKS" 2>/dev/null))"
+fi
+
+# --- Fake-green guard for clippy ---------------------------------------------
+echo "=== K77: a fast auto-isolated clippy is not flagged ==="
+bust k77
+run_wrapper 0 clippy --k77
+rec=$(last_record "$CLAUDIUS_CACHE_DIR")
+if ! grep -q "$WARN" <<<"$OUT" && [ "$(jq -r .fake_green_suspected <<<"$rec")" = false ]; then
+  ok "K77 auto-isolated clippy: no fake-green flag"
+else
+  bad "K77 (rec=$rec out='${OUT//$'\n'/ }')"
+fi
+
+echo "=== K78: a fast clippy in a caller-selected dir gets clippy guidance ==="
+bust k78
+OUT=$(cd "$REPO" && CARGO_TARGET_DIR="$WORK/k78-target" CLAUDIUS_FORCE=0 env PATH="$STUBDIR:$PATH" \
+      "$BASHBIN" "$WRAPPER" clippy --k78 2>&1)
+OUT2=$(cd "$REPO" && CARGO_TARGET_DIR="$WORK/k78-target" CLAUDIUS_FORCE=0 env PATH="$STUBDIR:$PATH" \
+      "$BASHBIN" "$WRAPPER" clippy --k78 2>&1)
+if grep -q "$WARN" <<<"$OUT" && grep -q "Checking" <<<"$OUT" && ! grep -q "test names" <<<"$OUT" \
+   && grep -q "CACHED FAKE-GREEN" <<<"$OUT2" && grep -q "Checking" <<<"$OUT2" && ! grep -q "test names" <<<"$OUT2"; then
+  ok "K78 clippy fake-green banner (live and replayed) names Checking lines, not test names"
+else
+  bad "K78 (out='${OUT//$'\n'/ }' replay='${OUT2//$'\n'/ }')"
 fi
 
 echo ""

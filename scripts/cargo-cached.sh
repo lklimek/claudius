@@ -5,10 +5,16 @@
 # Identical command + identical tree in the same checkout => REPLAY the recorded
 # log + exit code (the agent gets its output at zero compile cost). Otherwise run
 # the real cargo, save the full log, and append a JSONL record to the ledger.
+# The tree is the working tree's git tree OID (tracked + untracked, not ignored),
+# so committing unchanged content keeps the key; records carry tree, dirty, head.
+# Git state and isolation follow --manifest-path when given, else $PWD.
 #
-# Cache infrastructure failures (missing jq, not a git repo, no flock) fail open
-# to plain cargo. Auto-isolation setup fails closed because a shared target dir
-# can make cargo report stale artifacts as fresh under concurrent checkouts.
+# Cache infrastructure failures (missing jq, no flock) fail open to plain cargo.
+# Outside a git checkout, or when the tree cannot be hashed, cargo still runs
+# isolated and capped but unrecorded. Introspection subcommands (metadata, tree,
+# ...) bypass the ledger so their stdout stays machine-readable. Auto-isolation
+# setup fails closed because a shared target dir can make cargo report stale
+# artifacts as fresh under concurrent checkouts.
 #
 # Ledger location is portable — NEVER hardcoded. A user who wants it elsewhere
 # (e.g. a big disk) sets CLAUDIUS_CACHE_DIR; otherwise it follows the XDG cache.
@@ -33,19 +39,74 @@ fi
 CACHE_ROOT="${CLAUDIUS_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/claudius}"
 TTL_HOURS=24
 
+# Cargo subcommand = first non-flag token. A value-taking GLOBAL flag consumes
+# the NEXT word as its value, so that word must be skipped too — else `-C . test`
+# reads "." and `--config X test` reads "X" as the subcommand (false negative),
+# while `-C test build` reads "test" (false positive). Joined forms
+# (`--color=always`, `-Zfoo`) are single flag tokens needing no skip. List of
+# value-taking globals verified against `cargo -h` in this toolchain.
+cargo_subcommand() {
+  local skip_next=0 arg
+  for arg in "$@"; do
+    if (( skip_next )); then skip_next=0; continue; fi
+    case "$arg" in
+      --config|-C|--color|--explain|--target-dir|-Z) skip_next=1 ;;
+      -*|+*) ;;
+      *) printf '%s' "$arg"; return 0 ;;
+    esac
+  done
+}
+
+subcommand=$(cargo_subcommand "$@")
+# Nothing to build or verify: no target dir, ledger or build slot is needed.
+case "$subcommand" in ""|help|version) exec cargo "$@" ;; esac
+
 command -v jq >/dev/null 2>&1 || exec cargo "$@"
 # sha256sum is GNU coreutils, not universal (e.g. stock macOS ships `shasum`
 # instead) — every hash below, INCLUDING the key itself, silently collapses to
 # an empty string without it, and an empty key matches every other empty-key
 # record in the ledger (cross-command replay poisoning). Fail open instead.
 command -v sha256sum >/dev/null 2>&1 || exec cargo "$@"
-command -v xargs >/dev/null 2>&1 || exec cargo "$@"
-# Capture and canonicalize the checkout root once. It guards git-dependent cache
-# operations and identifies both the ledger key and isolated target directory.
-toplevel=$(git rev-parse --show-toplevel 2>/dev/null)
-[[ -n "$toplevel" ]] || exec cargo "$@"
-toplevel=$(cd "$toplevel" 2>/dev/null && pwd -P)
-[[ -n "$toplevel" ]] || exec cargo "$@"
+
+# --manifest-path picks the workspace regardless of $PWD, so git state, the key
+# and the isolated target dir must follow the manifest's directory.
+anchor_dir=$PWD
+manifest_path=""
+manifest_args=()
+cli_args=("$@")
+for ((arg_index = 0; arg_index < ${#cli_args[@]}; arg_index++)); do
+  case "${cli_args[arg_index]}" in
+    --) break ;;
+    --manifest-path) manifest_path="${cli_args[arg_index + 1]:-}"; break ;;
+    --manifest-path=*) manifest_path="${cli_args[arg_index]#--manifest-path=}"; break ;;
+  esac
+done
+if [[ -n "$manifest_path" ]]; then
+  manifest_args=(--manifest-path "$manifest_path")
+  manifest_dir=.
+  [[ "$manifest_path" == */* ]] && manifest_dir="${manifest_path%/*}"
+  anchor_dir=$(cd "${manifest_dir:-/}" 2>/dev/null && pwd -P) || anchor_dir=$PWD
+fi
+
+# Cargo's workspace root, for directories outside any git checkout.
+workspace_root() {
+  local manifest
+  command -v timeout >/dev/null 2>&1 || return 1
+  manifest=$(timeout 15 cargo locate-project --workspace --message-format plain "${manifest_args[@]}" 2>/dev/null) || return 1
+  [[ "$manifest" == /*/* ]] || return 1
+  (cd "${manifest%/*}" 2>/dev/null && pwd -P)
+}
+
+# Capture and canonicalize the checkout root once. It identifies both the ledger
+# key and the isolated target directory. Outside git, the workspace root stands
+# in for it and the run is unrecorded.
+ledger=1
+checkout_root=$(git -C "$anchor_dir" rev-parse --show-toplevel 2>/dev/null)
+[[ -n "$checkout_root" ]] && checkout_root=$(cd "$checkout_root" 2>/dev/null && pwd -P)
+if [[ -z "$checkout_root" ]]; then
+  ledger=0
+  checkout_root=$(workspace_root) || checkout_root=$anchor_dir
+fi
 
 prepare_ledger() {
   local probe="$LEDGER_DIR/locks/.write-test.$$"
@@ -56,9 +117,9 @@ prepare_ledger() {
 
 LEDGER_DIR="$CACHE_ROOT/ledger"
 RECORDS="$LEDGER_DIR/records.jsonl"
-if ! prepare_ledger; then
+if (( ledger )) && ! prepare_ledger; then
   primary_ledger_dir="$LEDGER_DIR"
-  LEDGER_DIR="$toplevel/.claudius-ledger"
+  LEDGER_DIR="$checkout_root/.claudius-ledger"
   RECORDS="$LEDGER_DIR/records.jsonl"
   if ! prepare_ledger; then
     echo "claudius: ledger unavailable at $primary_ledger_dir AND workspace-local $LEDGER_DIR (not writable); running cargo directly, WITHOUT replay/dedup/fake-green protection" >&2
@@ -71,7 +132,6 @@ fi
 # replay identity and diagnostics depend on who selected the target directory.
 caller_target_dir="${CARGO_TARGET_DIR:-}"
 cli_target_dir=""
-cli_args=("$@")
 for ((arg_index = 0; arg_index < ${#cli_args[@]}; arg_index++)); do
   case "${cli_args[arg_index]}" in
     --) break ;;
@@ -112,7 +172,7 @@ auto_isolated=0
 # NO automatic GC. Pruning stale ones is the user's/coordinator's responsibility.
 resolve_target_root() {
   local timeout_seconds="$1" canonical
-  canonical=$(timeout "$timeout_seconds" cargo metadata --format-version 1 --no-deps 2>/dev/null \
+  canonical=$(timeout "$timeout_seconds" cargo metadata --format-version 1 --no-deps "${manifest_args[@]}" 2>/dev/null \
     | jq -r '.target_directory // empty' 2>/dev/null) || return 1
   [[ -n "$canonical" ]] || return 1
   target_root="${canonical%/}/claudius-checkouts"
@@ -133,7 +193,7 @@ if [[ -z "$caller_target_dir" ]]; then
     exit 1
   fi
 
-  tl_hash=$(printf '%s' "$toplevel" | sha256sum | cut -c1-16)
+  tl_hash=$(printf '%s' "$checkout_root" | sha256sum | cut -c1-16)
   derived="${target_root%/}/$tl_hash"
   if ! mkdir -p "$derived" 2>/dev/null; then
     echo "claudius: ERROR: cannot establish per-checkout isolation: could not create $derived; refusing to use cargo's shared/default target dir" >&2
@@ -144,34 +204,12 @@ if [[ -z "$caller_target_dir" ]]; then
 fi
 effective_target_dir="${cli_target_dir:-${CARGO_TARGET_DIR:-}}"
 
-# --- Cache key: everything that determines the result ----------------------
-head_oid=$(git rev-parse HEAD 2>/dev/null) || exec cargo "$@"
-diff_hash=$(git diff HEAD 2>/dev/null | sha256sum | cut -d' ' -f1)
-# Untracked, non-ignored files: agents routinely create new source before testing.
-# `-r`/--no-run-if-empty is a GNU xargs extension BSD/macOS xargs rejects.
-# Without it, zero untracked files still runs sha256sum once with an already-
-# drained stdin, hashing empty input — deterministic and portable either way.
-# The workspace-local ledger is generated output and must not invalidate its own
-# replay key when the invoking repository does not ignore it.
-untracked_hash=$(git ls-files --others --exclude-standard --exclude='/.claudius-ledger/' -z 2>/dev/null \
-  | sort -z | xargs -0 sha256sum 2>/dev/null | sha256sum | cut -d' ' -f1)
-# The selected target dir's role in the key depends on who set it:
-#  - Auto-derived (caller left it unset): pure path noise. The checkout root is
-#    keyed independently, so EXCLUDE the wrapper-derived target dir.
-#  - Caller-selected explicitly: a verdict input. The environment spelling is
-#    included here; the CLI spelling remains in cmd_norm below. Two different
-#    explicit dirs must NOT cross-replay. Every other CARGO_* var always counts.
-if [[ -n "$caller_target_dir" ]]; then
-  env_hash=$(env | grep -E '^(RUSTFLAGS|RUSTDOCFLAGS|CARGO_)' | sort | sha256sum | cut -d' ' -f1)
-else
-  env_hash=$(env | grep -E '^(RUSTFLAGS|RUSTDOCFLAGS|CARGO_)' | grep -v '^CARGO_TARGET_DIR=' | sort | sha256sum | cut -d' ' -f1)
-fi
-toolchain=$(rustc -V 2>/dev/null || echo unknown)
-# Repo-relative invocation dir: `cargo test` without `-p` scopes to the cwd's
-# workspace member, so the same command string means something different from
-# a member dir vs the workspace root — that must be part of what makes a tree+
-# command combination unique.
-rel_dir=$(git rev-parse --show-prefix 2>/dev/null)
+# Introspection output is machine-read: plain cargo with the isolated target dir
+# exported (so metadata reports it), no ledger, framing or build slot.
+case "$subcommand" in
+  metadata|locate-project|pkgid|read-manifest|tree|verify-project) exec cargo "$@" ;;
+esac
+
 normalize_cargo_command() {
   local out="cargo"
   while (( $# )); do
@@ -181,13 +219,77 @@ normalize_cargo_command() {
   printf '%s' "$out" | tr -s '[:space:]' ' '
 }
 cmd_norm=$(normalize_cargo_command "$@")
-checkout_id=$(printf '%s' "$toplevel" | sha256sum | cut -d' ' -f1)
-[[ -n "$checkout_id" ]] || exec cargo "$@"
-key=$(printf '%s' "$head_oid:$diff_hash:$untracked_hash:$toolchain:$env_hash:$checkout_id:$rel_dir:$cmd_norm" \
-      | sha256sum | cut -c1-32)
-# Belt-and-braces: an empty key (e.g. a hashing tool failed silently above)
-# must never be looked up or recorded — it would alias every other empty key.
-[[ -n "$key" ]] || exec cargo "$@"
+
+# --- Cache key: everything that determines the result ----------------------
+# Git tree OID of the working tree as the build sees it: the index plus modified,
+# deleted and untracked non-ignored files, hashed into a scratch copy of the index
+# (the copy keeps stat data, so only changed files are rehashed). --info-only and
+# --missing-ok store no blobs; write-tree adds only small tree objects.
+# The workspace-local ledger is generated output and must not invalidate its own
+# replay key when the invoking repository does not ignore it.
+worktree_tree() {
+  local index="$LEDGER_DIR/locks/index.$$" real tree rc
+  [[ "$index" == /* ]] || index="$PWD/$index"
+  real=$(git -C "$checkout_root" rev-parse --git-path index 2>/dev/null) || return 1
+  [[ "$real" == /* ]] || real="$checkout_root/$real"
+  if [[ -f "$real" ]]; then cat -- "$real" > "$index" 2>/dev/null || { rm -f -- "$index"; return 1; }; fi
+  tree=$(git -C "$checkout_root" ls-files -z -m -o --exclude-standard --exclude='/.claudius-ledger/' 2>/dev/null \
+    | GIT_INDEX_FILE="$index" git -C "$checkout_root" update-index -z --add --remove --info-only --stdin 2>/dev/null \
+    && GIT_INDEX_FILE="$index" git -C "$checkout_root" write-tree --missing-ok 2>/dev/null)
+  rc=$?
+  rm -f -- "$index" "$index.lock"
+  (( rc == 0 )) && [[ -n "$tree" ]] || return 1
+  printf '%s' "$tree"
+}
+
+compute_key() {
+  local head_tree
+  tree_oid=$(worktree_tree) || return 1
+  head_oid=$(git -C "$checkout_root" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null) || head_oid=""
+  head_tree=$(git -C "$checkout_root" rev-parse -q --verify 'HEAD^{tree}' 2>/dev/null) || head_tree=""
+  dirty=true
+  [[ -n "$head_tree" && "$head_tree" == "$tree_oid" ]] && dirty=false
+  # The selected target dir's role in the key depends on who set it:
+  #  - Auto-derived (caller left it unset): pure path noise. The checkout root is
+  #    keyed independently, so EXCLUDE the wrapper-derived target dir.
+  #  - Caller-selected explicitly: a verdict input. The environment spelling is
+  #    included here; the CLI spelling remains in cmd_norm below. Two different
+  #    explicit dirs must NOT cross-replay. Every other CARGO_* var always counts.
+  if [[ -n "$caller_target_dir" ]]; then
+    env_hash=$(env | grep -E '^(RUSTFLAGS|RUSTDOCFLAGS|CARGO_)' | sort | sha256sum | cut -d' ' -f1)
+  else
+    env_hash=$(env | grep -E '^(RUSTFLAGS|RUSTDOCFLAGS|CARGO_)' | grep -v '^CARGO_TARGET_DIR=' | sort | sha256sum | cut -d' ' -f1)
+  fi
+  toolchain=$(rustc -V 2>/dev/null || echo unknown)
+  # Checkout-relative invocation dir: `cargo test` without `-p` scopes to the
+  # cwd's workspace member (or the manifest's dir), so the same command string
+  # means something different from a member dir vs the workspace root.
+  rel_dir=$(git -C "$anchor_dir" rev-parse --show-prefix 2>/dev/null)
+  checkout_id=$(printf '%s' "$checkout_root" | sha256sum | cut -d' ' -f1)
+  [[ -n "$checkout_id" ]] || return 1
+  key=$(printf '%s' "$tree_oid:$toolchain:$env_hash:$checkout_id:$rel_dir:$cmd_norm" \
+        | sha256sum | cut -c1-32)
+  # Belt-and-braces: an empty key (e.g. a hashing tool failed silently above)
+  # must never be looked up or recorded — it would alias every other empty key.
+  [[ -n "$key" ]]
+}
+
+if (( ! ledger )); then
+  printf 'claudius: not a git checkout (%s): target dir %s, no ledger replay or record; to verify a commit, use git worktree add --detach\n' \
+    "$checkout_root" "${effective_target_dir:-cargo default}" >&2
+elif ! compute_key; then
+  ledger=0
+  printf 'claudius: cannot hash the working tree of %s; running isolated without ledger replay or record\n' "$checkout_root" >&2
+fi
+
+# Recorded tree provenance, for banners: a dirty tree exists in no commit yet.
+tree_label() {  # $1=tree $2=dirty $3=head
+  if [[ "$2" == false ]]; then
+    printf 'tree %s (clean at %s)' "$1" "$3"
+  else
+    printf 'tree %s (dirty over %s)' "$1" "${3:-no commit}"
+  fi
+}
 
 # --- Shared helpers --------------------------------------------------------
 # Safely-quoted reconstruction of THIS invocation, for copy-paste re-run hints
@@ -211,26 +313,8 @@ isolation_status_line() {
   if [[ "$iso" == 1 || "$iso" == true ]]; then
     printf '!!! This ran in its own auto-isolated target dir (%s) — a same-HEAD\n!!! cross-checkout collision should not occur here.' "$tgt"
   else
-    printf '!!! This ran WITHOUT claudius auto-isolation (target dir: %s). If that dir\n!!! is shared with another same-HEAD checkout, the collision hazard is LIVE —\n!!! confirm YOUR own test names appear above.' "${tgt:-cargo default}"
+    printf '!!! This ran WITHOUT claudius auto-isolation (target dir: %s). If that dir\n!!! is shared with another same-HEAD checkout, the collision hazard is LIVE.' "${tgt:-cargo default}"
   fi
-}
-
-# Cargo subcommand = first non-flag token. A value-taking GLOBAL flag consumes
-# the NEXT word as its value, so that word must be skipped too — else `-C . test`
-# reads "." and `--config X test` reads "X" as the subcommand (false negative),
-# while `-C test build` reads "test" (false positive). Joined forms
-# (`--color=always`, `-Zfoo`) are single flag tokens needing no skip. List of
-# value-taking globals verified against `cargo -h` in this toolchain.
-cargo_subcommand() {
-  local skip_next=0 arg
-  for arg in "$@"; do
-    if (( skip_next )); then skip_next=0; continue; fi
-    case "$arg" in
-      --config|-C|--color|--explain|--target-dir|-Z) skip_next=1 ;;
-      -*|+*) ;;
-      *) printf '%s' "$arg"; return 0 ;;
-    esac
-  done
 }
 
 # Plausibility threshold in seconds (0 disables). Base-10 forced so a leading
@@ -241,6 +325,15 @@ fake_green_min() {
   local min="${CLAUDIUS_MIN_PLAUSIBLE_DUR:-2}"
   [[ "$min" =~ ^[0-9]+$ ]] || min=2
   printf '%s' "$(( 10#$min ))"
+}
+
+# What a genuine run shows that a reused pre-existing artifact would not.
+fake_green_evidence() {
+  if [[ "$subcommand" == clippy ]]; then
+    printf "a 'Checking <crate>' line for each crate YOU changed"
+  else
+    printf 'YOUR new/renamed test names'
+  fi
 }
 
 # Replay the newest live record for $key, if fresh and unforced. Returns 1 on miss.
@@ -261,6 +354,8 @@ replay_if_hit() {
   now=$(date +%s)
   (( now - rec_epoch < TTL_HOURS * 3600 )) || return 1
   echo "=== CACHED verification: identical command on identical tree, recorded $ts, exit $rc ==="
+  echo "=== $(tree_label "$(jq -r '.tree // empty' <<<"$hit" 2>/dev/null)" \
+    "$(jq -r '.dirty // empty' <<<"$hit" 2>/dev/null)" "$(jq -r '.head // empty' <<<"$hit" 2>/dev/null)") ==="
   echo "=== Full log: $logf | force a real re-run: CLAUDIUS_FORCE=1 $SELF_CMD ==="
   tail -100 "$logf"
   # Re-surface a fake-green suspicion recorded on the ORIGINAL run — otherwise the
@@ -280,9 +375,9 @@ replay_if_hit() {
 !!! suspiciously fast (${dur_rec}s) when it originally ran, so cargo may have
 !!! compiled little (or nothing) and executed a PRE-EXISTING binary. The cache is replaying
 !!! that same run: a clean CACHED line is NOT evidence on its own.
-!!! Confirm YOUR new/renamed test names appear in the log above ($logf).
+!!! Confirm the log above ($logf) shows $(fake_green_evidence).
 $(isolation_status_line "$rec_autoiso" "$rec_tgt")
-!!! If the log doesn't name your tests, force a genuine re-run:
+!!! If it does not, force a genuine re-run:
 !!!   CLAUDIUS_FORCE=1 $SELF_CMD
 !!! --------------------------------------------------------------------------
 BANNER
@@ -290,7 +385,7 @@ BANNER
   exit "$rc"
 }
 
-replay_if_hit "$@"
+(( ledger )) && replay_if_hit "$@"
 
 # Serialize concurrent identical runs: a second agent blocks on the first, then
 # replays its freshly written record instead of duplicating the build. flock is
@@ -298,7 +393,7 @@ replay_if_hit "$@"
 # A bare `exec 9>f 2>/dev/null` makes the stderr mute PERMANENT for the rest of
 # the run; the brace group scopes it to the open alone while fd 9 stays open. A
 # failed open short-circuits the `&&`, skipping locking (fail-open).
-if command -v flock >/dev/null 2>&1 && { exec 9>"$LEDGER_DIR/locks/$key.lock"; } 2>/dev/null; then
+if (( ledger )) && command -v flock >/dev/null 2>&1 && { exec 9>"$LEDGER_DIR/locks/$key.lock"; } 2>/dev/null; then
   if ! flock -n 9 2>/dev/null; then
     echo "=== identical command already running under another agent; waiting for its result ==="
     # -w assumes the CALLER's Bash-tool timeout, not this script's. The Bash
@@ -312,8 +407,8 @@ fi
 # Opportunistic prune (best-effort, not every run — rewriting records.jsonl is
 # O(n); ~1-in-20 misses is enough to keep it bounded without taxing every
 # invocation). TTL only ever gated replay; nothing deleted logs/records before.
-find "$LEDGER_DIR/logs" -type f -mmin "+$(( TTL_HOURS * 60 ))" -delete 2>/dev/null || true
-if [[ -f "$RECORDS" ]] && (( RANDOM % 20 == 0 )); then
+(( ledger )) && { find "$LEDGER_DIR/logs" -type f -mmin "+$(( TTL_HOURS * 60 ))" -delete 2>/dev/null || true; }
+if (( ledger )) && [[ -f "$RECORDS" ]] && (( RANDOM % 20 == 0 )); then
   tmp_records="$RECORDS.tmp.$$"
   : > "$tmp_records" 2>/dev/null
   while IFS= read -r line; do
@@ -377,7 +472,7 @@ acquire_build_slot() {
 
   [[ "$wait_seconds" =~ ^[0-9]{1,9}$ ]] || wait_seconds=900
   wait_seconds=$(( 10#$wait_seconds ))
-  printf -v context 'pid=%s checkout=%q cargo=%q' "$$" "$toplevel" "$cmd_norm"
+  printf -v context 'pid=%s checkout=%q cargo=%q' "$$" "$checkout_root" "$cmd_norm"
 
   # Only the first admitted waiter scans the slots. Later arrivals cannot take
   # a newly freed slot while that waiter holds admission. flock itself is not FIFO.
@@ -473,6 +568,16 @@ run_cargo() (
   exec cargo "$@"
 )
 
+# Unrecorded run: output goes straight to the caller, nothing is logged or keyed.
+log_fd=""
+if (( ! ledger )); then
+  trap 'exit 143' TERM
+  run_cargo "$@"
+  rc=$?
+  trap - TERM
+  exit "$rc"
+fi
+
 # --- Miss: run for real, capture full log, record the outcome --------------
 # PID suffix avoids two concurrent identical runs in the same second colliding
 # on one log file (interleaved/corrupted output) when flock is unavailable.
@@ -480,7 +585,6 @@ logf="$LEDGER_DIR/logs/$(date +%Y%m%dT%H%M%S)-$key-$$.log"
 live_log="$logf.live"
 # Descendants can keep stdout open after Cargo exits. Appending to a regular
 # file preserves live logs and lets the wrapper finish without waiting for EOF.
-log_fd=""
 if ! { exec {log_fd}>>"$live_log"; } 2>/dev/null; then
   printf 'claudius: ledger log unavailable at %s; running Cargo without recording a verdict\n' "$live_log" >&2
 fi
@@ -526,8 +630,10 @@ fi
 fg_min=$(fake_green_min)
 fake_green_suspected=false
 if (( fg_min > 0 )) && [[ "${dur:-}" =~ ^[0-9]+$ ]] && (( dur < fg_min )); then
-  case "$(cargo_subcommand "$@")" in
-    test|clippy|nextest) fake_green_suspected=true ;;
+  case "$subcommand" in
+    test|nextest) fake_green_suspected=true ;;
+    # In its own target dir, a clippy that finds every crate fresh is a real no-op.
+    clippy) [[ "$auto_isolated" == 1 ]] || fake_green_suspected=true ;;
   esac
 fi
 
@@ -543,17 +649,17 @@ fi
 if [[ "$auto_isolated" == 1 ]]; then auto_isolated_json=true; else auto_isolated_json=false; fi
 ledger_session="${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-unknown}}"
 record=$(jq -cn --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg key "$key" --arg cmd "$cmd_norm" \
-  --arg head "$head_oid" --arg log "$logf" \
+  --arg head "$head_oid" --arg tree "$tree_oid" --argjson dirty "$dirty" --arg log "$logf" \
   --argjson exit "$rc" --argjson dur "$dur" --arg sid "$ledger_session" \
   --argjson fg "$fake_green_suspected" \
   --arg tgt "$effective_target_dir" --argjson autoiso "$auto_isolated_json" \
-  '{ts:$ts,key:$key,cmd:$cmd,head:$head,exit:$exit,duration_s:$dur,fake_green_suspected:$fg,target_dir:$tgt,auto_isolated:$autoiso,log:$log,session:$sid}')
+  '{ts:$ts,key:$key,cmd:$cmd,tree:$tree,dirty:$dirty,head:$head,exit:$exit,duration_s:$dur,fake_green_suspected:$fg,target_dir:$tgt,auto_isolated:$autoiso,log:$log,session:$sid}')
 if command -v flock >/dev/null 2>&1; then
   printf '%s\n' "$record" | flock "$RECORDS" tee -a "$RECORDS" >/dev/null
 else
   printf '%s\n' "$record" >> "$RECORDS"
 fi
-echo "=== exit $rc | full log: $logf | recorded in verification ledger (key $key) ==="
+echo "=== exit $rc | full log: $logf | recorded in verification ledger (key $key, $(tree_label "$tree_oid" "$dirty" "$head_oid")) ==="
 
 # --- Fake-green guard: implausibly fast verification ------------------------
 # The suspicion was decided above; this only renders the banner. Per-checkout
@@ -571,9 +677,9 @@ fake_green_banner() {
 !!! WARNING: POSSIBLE FAKE GREEN — this run finished in ${dur}s (below ${fg_min}s),
 !!! so cargo may have compiled little (or nothing) and executed a PRE-EXISTING binary.
 $(isolation_status_line "$auto_isolated" "$effective_target_dir")
-!!! 1. Before trusting this result, confirm YOUR new/renamed test names appear
-!!!    in the output above (full log: $logf).
-!!! 2. If they do not, this is NOT evidence. Force a genuine re-run:
+!!! 1. Before trusting this result, confirm the output above shows
+!!!    $(fake_green_evidence) (full log: $logf).
+!!! 2. If it does not, this is NOT evidence. Force a genuine re-run:
 !!!      CLAUDIUS_FORCE=1 $SELF_CMD
 !!! Tune or silence this guard with CLAUDIUS_MIN_PLAUSIBLE_DUR (0 = off).
 !!! --------------------------------------------------------------------------
