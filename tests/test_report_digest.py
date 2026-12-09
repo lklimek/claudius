@@ -180,6 +180,20 @@ def test_missing_file_is_not_found(tmp_path):
     assert code == 2 and out == ""
 
 
+def test_unreadable_candidate_is_invalid_not_a_crash(tmp_path, monkeypatch, capsys):
+    # e.g. EACCES or a vanished file while find_report stats candidates
+    monkeypatch.syspath_prepend(str(SCRIPT.parent))
+    import report_digest
+
+    def denied(path):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(report_digest, "find_report", denied)
+    assert report_digest.main([str(tmp_path), "--head", SHA]) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and f"INVALID: cannot read {tmp_path}" in err
+
+
 def test_schema_invalid_report_prints_no_digest(tmp_path):
     data = report([finding("CODE-001")])
     del data["findings"][0]["findings"][0]["recommendation"]

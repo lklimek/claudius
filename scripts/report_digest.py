@@ -242,8 +242,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    path = args.path
     try:
-        path, siblings = find_report(args.path)
+        path, siblings = find_report(path)
         raw = path.read_text(encoding="utf-8")
         mtime = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).strftime(
             "%Y-%m-%d %H:%M UTC"
