@@ -97,7 +97,7 @@ Read `references/worktree-isolation.md` when origin is required as the base (Opt
 ## Verification Economy
 
 - **Verification is a role, not a step every agent repeats.** Bilby runs the narrowest relevant scope once through `cargo-cached.sh` before committing; Marvin owns adversarial execution and defers to CI where it covers the scope (`review-changes` § Reviewer pass). Never mandate a full local suite — CI is the full-suite backstop.
-- **A ledger record IS the verification**: `{command, tree, exit 0, log path}` whose `tree` is the CURRENT tree (`git rev-parse <commit>^{tree}`; `dirty: true` = uncommitted content over `head`). Require the ledger line in every code-mutating agent's report, plus the provenance check: the log names the new/changed tests and `passed + filtered == expected total` — a green that doesn't name your tests is not a green. An implausibly low `duration_s` for the scope means a corrupted fingerprint replayed a false green — the one case that warrants re-running with `CLAUDIUS_FORCE=1`.
+- **A ledger record IS the verification**: `{command, tree, exit 0, log path}` whose `tree` is the CURRENT tree. Require the ledger line in every code-mutating agent's report, plus the provenance check: the log names the new/changed tests and `passed + filtered == expected total` — a green that doesn't name your tests is not a green. An implausibly low `duration_s` for the scope means a corrupted fingerprint replayed a false green — the one case that warrants re-running with `CLAUDIUS_FORCE=1`.
 - **Never prescribe command chains.** Brief the OUTCOME ("clippy clean and tests green for `-p X`") — the cargo-discipline hook denies chains.
 
 Read `references/cargo-verification.md` before briefing or verifying a wave of cargo-running agents: same-HEAD target-dir hazard, post-merge re-verification, feature matrices, target-dir knobs.
@@ -131,7 +131,7 @@ A correctly-addressed `SendMessage` to the coordinator can still fail to arrive,
 
 ## Anti-Patterns
 
-- **Trusting stale diagnostics** — check the ledger for the current tree key first; trust file/git state over a signal.
+- **Trusting stale diagnostics** — check the ledger for the current tree first; trust file/git state over a signal.
 - **Auto-deleting data on errors** — NEVER delete databases, wipe volumes, or destroy data without explicit user confirmation.
 - **Clearing a reported bug without reproducing the user's observation** — refuting the theory ≠ explaining the symptom (`bug-investigation`).
 - **Implicit role loading** — a nickname grants no skills, tools, permissions, or model selection; include the actual skill paths in each worker brief.

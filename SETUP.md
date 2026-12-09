@@ -106,10 +106,10 @@ curl -sSfL https://get.anchore.io/grype | sudo sh -s -- -b /usr/local/bin
 Install these to enable the cargo cache wrapper and its preferred safety paths:
 
 ```bash
-sudo apt-get install -y coreutils findutils util-linux
+sudo apt-get install -y coreutils findutils util-linux procps
 ```
 
-`sha256sum`, `timeout`, and `mktemp` come from `coreutils`; `xargs` from `findutils`; and `flock` from `util-linux`. The cargo cache wrapper uses `sha256sum`, `timeout`, `xargs`, and `flock`; it falls back to plain Cargo when cache helpers are unavailable, except that target-directory isolation fails closed when it cannot be established safely.
+`sha256sum`, `timeout`, and `mktemp` come from `coreutils`; `find` from `findutils`; `flock` from `util-linux`; and `ps` from `procps`. The cargo cache wrapper uses all of them; it falls back to plain Cargo when cache helpers are unavailable, except that target-directory isolation fails closed when it cannot be established safely. Without `mktemp`, Cargo runs have no time limit; without `ps`, the time limit stops Cargo but not its child processes.
 
 #### Caller lookup
 

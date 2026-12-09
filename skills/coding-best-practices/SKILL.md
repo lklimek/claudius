@@ -31,7 +31,7 @@ Run formatting, linting, and tests only right before committing (or when the use
 
 ## Build & Test Output Capture
 
-Never re-run a build, test, or lint command just to see more output. Capture full output on the first run: `f=$(mktemp /tmp/build-XXXXXX.txt) && <command> 2>&1 | tee "$f" | tail -80 && echo "Full output: $f"` — if the tail is insufficient, read the temp file, do not re-execute. For cargo, the `cargo-cached.sh` wrapper performs this capture automatically and replays identical re-runs.
+Never re-run a build, test, or lint command just to see more output. Capture full output on the first run: `f=$(mktemp /tmp/build-XXXXXX.txt) && <command> 2>&1 | tee "$f" | tail -80 && echo "Full output: $f"` — if the tail is insufficient, read the temp file, do not re-execute. For cargo, the `cargo-cached.sh` wrapper performs this capture automatically and replays identical re-runs of a pass; a failure re-executes, so read its log instead of re-running.
 
 ## Code Review Output Format
 
