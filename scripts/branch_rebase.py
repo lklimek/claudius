@@ -98,7 +98,12 @@ def first_line(text: str) -> str:
 
 def stack_membership(cwd: str, branch: str, gh: Gh) -> tuple[str, str]:
     """("native" | "no" | "unknown", reason) from local gh stack and GitHub."""
-    rc, _, err = gh(["stack", "view", "--json"], cwd)
+    rc, out, err = gh(["stack", "view", "--json"], cwd)
+    if rc == 0:  # exit 0 without JSON: a first call only auto-installs gh-stack
+        try:
+            json.loads(out)
+        except ValueError:
+            rc = -1
     if rc == 0:
         return "native", "branch is in a local gh stack"
     local = "" if rc == 2 else f"gh stack view: {first_line(err) or f'exit {rc}'}"

@@ -196,6 +196,16 @@ def test_refuses_native_stack_local(repo: dict, capsys) -> None:
     assert code == br.EXIT_REFUSED and "stacked-prs.md" in out
 
 
+def test_gh_stack_auto_install_is_not_membership(repo: dict, capsys) -> None:
+    """A first `gh stack` call may only install the extension and exit 0."""
+    move_base(repo)
+    gh = FakeGh(stack=(0, "", "Successfully installed github/gh-stack\n"))
+    code, out = run(capsys, repo, "origin/main", gh=gh)
+    assert code == br.EXIT_REFUSED and "unknown" in out and "installed" in out
+    code, out = run(capsys, repo, "origin/main", "--assume-not-stacked", gh=gh)
+    assert code == 0
+
+
 def test_refuses_native_stack_on_github(repo: dict, capsys) -> None:
     move_base(repo)
     gh = FakeGh(
@@ -320,11 +330,26 @@ def conflict_and_continue(repo: dict, text: str) -> tuple[str, str]:
     return out, backup
 
 
+FAKE_GH = """#!/bin/sh
+case "$1" in
+  stack) echo 'not part of a stack' >&2; exit 2 ;;
+  pr) echo 'no pull requests found for branch' >&2; exit 1 ;;
+esac
+exit 1
+"""
+
+
 def run_cli(repo: dict, *argv: str) -> tuple[int, str]:
+    """The script as a subprocess, with a fake `gh` first on PATH (no network)."""
+    fake = repo["tmp"] / "fakebin"
+    fake.mkdir(exist_ok=True)
+    (fake / "gh").write_text(FAKE_GH, encoding="utf-8")
+    (fake / "gh").chmod(0o755)
+    env = {**os.environ, **GIT_ISOLATION, "PATH": f"{fake}:{os.environ['PATH']}"}
     p = subprocess.run(
         [sys.executable, str(REPO_ROOT / "scripts" / "branch_rebase.py"),
-         "-C", str(repo["work"]), "--assume-not-stacked", *argv],
-        capture_output=True, text=True, env={**os.environ, **GIT_ISOLATION},
+         "-C", str(repo["work"]), *argv],
+        capture_output=True, text=True, env=env,
     )  # fmt: skip
     return p.returncode, p.stdout + p.stderr
 
