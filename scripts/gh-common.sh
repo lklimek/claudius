@@ -4,7 +4,11 @@
 # defines functions — it does not set shell options or traps, since every
 # caller already does that before sourcing.
 
-# Run `gh "$@"`, retrying once via `ghsudo gh` on 403/404/permission errors.
+# Run `gh "$@"`, retrying once via `ghsudo gh` on 403/404/permission errors,
+# including a triage-role token's GraphQL FORBIDDEN "does not have the correct
+# permissions to execute" (stdout JSON, no HTTP code). The retry replays the
+# whole request: GraphQL callers send only reads and resolveReviewThread, which
+# is idempotent, so a partially applied batch cannot double-apply.
 # Buffers a stdin payload once so a ghsudo retry replays the SAME payload instead
 # of reading an already-drained pipe (EOF -> silent empty request body). Reads
 # stdin only when the arguments request it (`--input -`, `-F/--field key=@-`,
@@ -41,7 +45,7 @@ run_gh() {
   else
     if output=$(gh "$@" 2>&1); then echo "$output"; return 0; fi
   fi
-  if command -v ghsudo >/dev/null 2>&1 && echo "$output" | grep -qiE '403|404|Resource not accessible'; then
+  if command -v ghsudo >/dev/null 2>&1 && echo "$output" | grep -qiE '403|404|Resource not accessible|does not have the correct permissions to execute'; then
     if [ "$has_stdin" -eq 1 ]; then
       printf '%s' "$buffered" | ghsudo gh "$@"
     else
@@ -69,7 +73,7 @@ _review_threads_query() {
               isResolved
               isOutdated
               comments(first: COMMENTS_FIRST) {
-                nodes { databaseId path body author { login } }
+                nodes { databaseId path line originalLine body author { login __typename } }
               }
             }
           }

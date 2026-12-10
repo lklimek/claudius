@@ -167,3 +167,83 @@ def test_resolve_forbidden_pat_fails_with_actionable_message(tmp_path):
     assert proc.returncode != 0
     assert "fine-grained" in proc.stderr
     assert "classic" in proc.stderr and "GitHub UI" in proc.stderr
+
+
+TRIAGE_FORBIDDEN_JSON = (
+    '{"data":{"t0":null},"errors":[{"type":"FORBIDDEN","path":["t0"],'
+    '"message":"Claudius-Maginificent does not have the correct permissions'
+    ' to execute `ResolveReviewThread`"}]}'
+)
+
+
+def _count(tmp_path: Path, name: str) -> int:
+    log = tmp_path / f"{name}.calls"
+    return len(log.read_text().splitlines()) if log.exists() else 0
+
+
+def test_resolve_triage_token_forbidden_retries_once_via_ghsudo(tmp_path):
+    # The live shape: GraphQL errors JSON on stdout, gh exits non-zero, and the
+    # stderr line carries no HTTP code that the 403/404 pattern would match.
+    env = _env(
+        tmp_path,
+        f"""echo gh >> "$CAP/gh.calls"; echo '{TRIAGE_FORBIDDEN_JSON}'; """
+        'echo "gh: GraphQL request failed" >&2; exit 1',
+        f"""echo ghsudo >> "$CAP/ghsudo.calls"; echo '{RESOLVED}'""",
+    )
+    proc = subprocess.run(
+        [str(RESOLVE), "PRRT_kwDOabc"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=TIMEOUT,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert '"isResolved":true' in proc.stdout
+    assert (_count(tmp_path, "gh"), _count(tmp_path, "ghsudo")) == (1, 1)
+
+
+def test_run_gh_other_graphql_errors_are_not_retried(tmp_path):
+    not_found = (
+        '{"errors":[{"type":"NOT_FOUND","message":"Could not resolve to a node"}]}'
+    )
+    env = _env(
+        tmp_path,
+        f"echo '{not_found}'; exit 1",
+        """echo ghsudo >> "$CAP/ghsudo.calls"; exit 0""",
+    )
+    proc = subprocess.run(
+        ["bash", "-c", 'source "$1"; run_gh api graphql', "_", str(GH_COMMON)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=TIMEOUT,
+        check=False,
+    )
+    assert proc.returncode == 1
+    assert _count(tmp_path, "ghsudo") == 0
+
+
+def test_resolve_forbidden_pat_still_tries_ghsudo_exactly_once(tmp_path):
+    forbidden = (
+        f"echo '{FORBIDDEN_JSON}'; "
+        'echo "gh: Resource not accessible by personal access token" >&2; exit 1'
+    )
+    env = _env(
+        tmp_path,
+        f'echo gh >> "$CAP/gh.calls"; {forbidden}',
+        f'echo ghsudo >> "$CAP/ghsudo.calls"; shift; {forbidden}',
+    )
+    proc = subprocess.run(
+        [str(RESOLVE), "PRRT_kwDOabc"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=TIMEOUT,
+        check=False,
+    )
+    assert proc.returncode != 0 and "fine-grained" in proc.stderr
+    assert (_count(tmp_path, "gh"), _count(tmp_path, "ghsudo")) == (1, 1)
