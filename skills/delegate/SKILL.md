@@ -20,7 +20,7 @@ Before sizing or dispatching workers, apply [git-and-github](../git-and-github/S
 5. **Worktree** — code-mutating agents: pre-create it and inject the resolved SHA; never rely on `isolation: "worktree"` (`grand-admiral` § Worktree Isolation).
 6. **Monitoring** — track native worker IDs or external launcher jobs per `grand-admiral` § Recovery → Stall Watchdog.
 7. **Development work?** — brief the goal, acceptance criteria, and supporting context (§ Development-Work Delegation).
-8. **Tracked?** — one entry per dispatched unit in the durable file (§ Tracking).
+8. **Tracked?** — the unit's entry and its state changes, recorded with the work (§ Tracking).
 
 **Anti-pattern — file-independence is not spawn-justification.** Four doc-only fixes, each under 20 lines in its own file, got four Opus spawns — the batch belonged to one agent. Independent files justify a separate worktree or commit, NOT automatically a separate agent.
 
@@ -29,7 +29,7 @@ Before sizing or dispatching workers, apply [git-and-github](../git-and-github/S
 1. **Spawn discipline**: inline small/sequential work in the warm parent context. Spawn ONLY for genuinely parallel independent work, large scope (~20k+ output tokens, many files), or required context isolation.
 2. **Provider and model**: follow the user's current usage-limit and model instructions. Choose among providers available on the host and allowed by the user, project and review rules, at the task's tier (§ Tiers). Read dependency source even after a passing scan. When Codex is selected, apply [Codex routing](references/external-codex-dispatch.md#routing), including native workers. Gemini code and reviews require [Neon](references/external-agy-dispatch.md#model).
 3. **Read discipline**: Grep/Glob first, Read with offset/limit. Delegate unavoidably large fetches for concise extraction (`git-and-github` § Context Management).
-4. **Coordinator context**: the inline-vs-spawn axis is bounded-vs-bulk, not small-vs-large. Inline only BOUNDED work; anything pulling in bulk or unbounded data (large files, logs, wide searches) goes to a disposable subagent so those bytes never enter the coordinator's context. For long sessions, summarise completed work to the tracking file and rely on compaction rather than carrying full history.
+4. **Coordinator context**: the inline-vs-spawn axis is bounded-vs-bulk, not small-vs-large. Inline only BOUNDED work; anything pulling in bulk or unbounded data (large files, logs, wide searches) goes to a disposable subagent so those bytes never enter the coordinator's context. For long sessions, record completed work (§ Tracking) and rely on compaction rather than carrying full history.
 
 ### Tiers
 
@@ -41,7 +41,7 @@ Before sizing or dispatching workers, apply [git-and-github](../git-and-github/S
 | M | File location, field extraction, small known edits, lookups, searches | `haiku` `medium`; `low` only for a single known-path read or one-field answer | Luna `medium` | — |
 
 1. **Explicit model and effort**: every Agent and Codex dispatch sets both: the Agent tool's `model` alias and `effort` parameters (Claude Code ≥ 2.1.292; ≥ 2.1.329 for named teammates), Codex `--model` and `--effort` or the native equivalents; Gemini effort is part of the model ID. An omitted effort can fall to defaults below the table: Opus `medium`, Codex Sol and Astra `low`.
-2. **Reasons**: a dispatch above the task's tier, or above the identity's fallback, carries a one-line reason in the dispatch message or tracking entry: `escalation: <N> review rounds`, or uncertain adequacy limited to security, consensus- or funds-critical reasoning, cross-cutting design or doctrine, concurrency, or an unreproduced bug. Document size or importance never counts. The table's own effort qualifiers (such as `xhigh` when expected to exceed 30 min) need no reason. Below an identity's fallback but within the task's tier needs no reason; never dispatch below the task's tier without one.
+2. **Reasons**: a dispatch above the task's tier, or above the identity's fallback, carries a one-line reason in the dispatch message (a tracking note only when no message carries it): `escalation: <N> review rounds`, or uncertain adequacy limited to security, consensus- or funds-critical reasoning, cross-cutting design or doctrine, concurrency, or an unreproduced bug. Document size or importance never counts. The table's own effort qualifiers (such as `xhigh` when expected to exceed 30 min) need no reason. Below an identity's fallback but within the task's tier needs no reason; never dispatch below the task's tier without one.
 3. **Fidelity-critical translation**: tier R translates; a tier-S pass reviews the result.
 4. **Explore**: the built-in `Explore` agent runs on Opus unless the call sets a model; tier-M searches pass `model: haiku`.
 5. **Effort override**: a user-set `CLAUDE_CODE_EFFORT_LEVEL` overrides every per-agent effort; claudius never sets it.
@@ -53,7 +53,7 @@ Identity fallbacks: `opus` `high` for Claudius, Bilby, Nagatha, Diziet, Adams, S
 1. **Trigger**: a task on a PR with more than 5 review rounds goes up one tier: M→R, R→I, I→S; S stays S at `xhigh` (Claude `opus`). Codex: code escalated to or within S goes to Astra `high`, work already on Astra to `xhigh`; other steps follow the target tier's column. Reason line: `escalation: <N> review rounds`.
 2. **Review round**: one distinct `commit_id` among the PR's submitted reviews (GitHub Reviews API) by anyone but the PR author that are `CHANGES_REQUESTED`, or `COMMENTED` with a non-blank body or at least one inline comment that is not a thread reply. Several such reviews on one head count once. `APPROVED`, `DISMISSED` and `PENDING` reviews, reply-only reviews, conversation-tab comments and local pre-push reviews never count.
 3. **Count** read-only: `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/review_rounds.py <owner/repo> <pr>` prints `review_rounds: <N> @ <head sha>`.
-4. **Record** that line in the PR's tracking entry (§ Tracking). Recount at each round close (`pr-fleet` § Round close) and before every dispatch for that PR.
+4. **Recount** at each round close (`pr-fleet` § Round close) and before every dispatch for that PR; the count comes from the script, not from notes. Only when the script cannot run, count by hand and note the result (§ Tracking).
 
 ## Independent Verification
 
@@ -136,7 +136,8 @@ Deep Thought gives read-only advice, not verdicts; it is not a worker tier. When
 
 An in-context checklist dies on compaction — exactly how multi-task work silently drops tasks. Applies to solo, delegated, and multi-agent work alike.
 
-- **In-session**: a plain file outside any git tree and outside anything wipeable (not `/tmp`). One entry per logical unit (dispatch, phase, file group) before starting; update as units start, complete, or block; **after compaction or any context loss re-read it** — never assume the in-context view is complete.
+- **In-session**: a plain file outside any git tree and outside anything wipeable (not `/tmp`). One entry per logical unit (dispatch, phase, file group), written with the plan, before starting; afterwards record only state changes needed after compaction (started, done, blocked, decided), never what git or GitHub already hold. Write each note in the same tool call as the work it records, or as a parallel call in the same message, never in a turn of its own. **After compaction or any context loss re-read it** — never assume the in-context view is complete.
+- **Under a dispatcher**: a session under a dispatcher follows the dispatcher's state rules instead and keeps no tracking file.
 - **Cross-session / cross-project**: `memcan:todo` only for work that must survive a `/clear` or restart, or spans projects. Scope by `project` = repo short name from `git remote get-url origin`; `list_todos(project=<repo>, status="pending")` at session start recovers what a previous session left.
 
 ## Scope

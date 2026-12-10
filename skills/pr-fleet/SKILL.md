@@ -9,7 +9,7 @@ Coordinator rules for driving PRs until only maintainer actions remain. A delta 
 
 ## Loop
 
-Per PR: one worktree and one owning implementer, reused for every round (`grand-admiral` § Agent Reuse); heads and decisions go to the tracking file (`delegate` § Tracking).
+Per PR: one worktree and one owning implementer, reused for every round (`grand-admiral` § Agent Reuse); decisions go to tracking (`delegate` § Tracking); PR heads come from `gh` and git, not notes.
 
 1. **Prepare locally**: finish and commit the change or the round's approved fixes (§ Fix pushes). Integrate the current base per `git-and-github` § Before Every Push and validate.
 2. **Internal review**: review the local diff, fix findings and re-review as needed (§ Internal review).
