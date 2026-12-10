@@ -2,7 +2,7 @@
 name: review-changes
 description: "This skill should be used when the user asks for a \"code review\", \"review this code\", \"review my changes\", \"review this branch\", \"basic review\", \"full review\", or \"grumpy review\", to \"validate findings\" in a report.json, or when coding-best-practices or git-and-github requires review (changes of at least 50 code lines; every new PR). Basic uses one tier-S independent reviewer by default. The two-provider gate applies in both modes. Full adds independent security, global-optimum/reuse, and correctness passes. For GitHub PRs use review-pr."
 argument-hint: "[basic|full|validate] [scope|report.json]"
-allowed-tools: Read, Grep, Glob, Write, Edit, Bash(git log *), Bash(git diff *), Bash(git status *), Bash(git rev-parse *), Bash(git show *), Bash(gh issue view *), Bash(mkdir -p /data/tmp/review-*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/consolidate_reports.py *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/validate_report.py *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/generate_review_report.py *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lint_ephemeral_ids.py *), Bash(gh issue list *), Agent, SendMessage
+allowed-tools: Read, Grep, Glob, Write, Edit, Bash(git log *), Bash(git diff *), Bash(git status *), Bash(git rev-parse *), Bash(git show *), Bash(gh issue view *), Bash(mkdir -p /data/tmp/review-*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/consolidate_reports.py *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/validate_report.py *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/generate_review_report.py *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lint_ephemeral_ids.py *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/report_digest.py *), Bash(gh issue list *), Agent, SendMessage
 ---
 
 # Review Changes
@@ -93,7 +93,7 @@ Follow [consolidation.md](references/consolidation.md) in both modes for prepare
 
 ## 5. Reports and Validation
 
-Request HTML/PDF via `finalize --format`; to re-render an existing report: `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/generate_review_report.py <REPORT_DIR>/report.json --format html` (or `pdf`). For interactive triage, use the `claudius:triage-findings` skill with the `<REPORT_DIR>/report.json` path.
+Read a finished report through `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/report_digest.py <REPORT_DIR> -C <worktree>` first (exit 0 means valid and current; findings may still block); open `report.json` only for a named finding. Request HTML/PDF via `finalize --format`; to re-render an existing report: `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/generate_review_report.py <REPORT_DIR>/report.json --format html` (or `pdf`). For interactive triage, use the `claudius:triage-findings` skill with the `<REPORT_DIR>/report.json` path.
 
 **Validate Findings** (opt-in, coordinator-only, never automatic; `validate` mode): to add `ai_assessment`, `ai_verdict`, and `ai_verdict_confidence` to a consolidated report — and re-estimate floats a partial producer omitted — follow [finding-validation.md](references/finding-validation.md).
 
