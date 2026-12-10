@@ -14,7 +14,7 @@ Per PR: one worktree and one owning implementer, reused for every round (`grand-
 
 1. **Prepare locally**: finish and commit the change or the round's approved fixes (§ Fix pushes). Integrate the current base per `git-and-github` § Before Every Push and validate.
 2. **Internal review**: review the local diff, fix findings and re-review as needed (§ Internal review).
-3. **Push once**: the coordinator publishes the finished head per `git-and-github` § Before Every Push.
+3. **Push once**: the coordinator publishes the finished head per `git-and-github` § Before Every Push, with its `gated_push.py` command directly or as one line of a queued script (not granted here: it can force-push with a lease).
 4. **Bot round and CI**: after the final push and once the PR exists, request [expedited review](../git-and-github/references/reviewsys.md#work-and-requests) if Reviewsys is a reviewer. For other bots, skip a separate request if the push schedules their review. Observe the pushed head (§ Round close): wait with `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/pr_watch.py watch --quiet-init --oneshot <pr>...`, then read state, checks, threads, Hygiene and gate in one call with `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/pr_watch.py snapshot <pr>...`.
 5. **Decisions**: use `check-pr-comments` for every bot and human comment. Record the maintainer's choice with its ID and thread links, then return to 1 when fixes are due.
 
