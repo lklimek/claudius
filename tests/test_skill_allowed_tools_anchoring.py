@@ -138,6 +138,7 @@ UNSAFE_COMMANDS = (
     "ctags -f x",
     "global -u",
     "gtags x",
+    "python3 ${CLAUDE_PLUGIN_ROOT}/scripts/branch_rebase.py origin/main --test x",
     "tree-sitter parse x",
 )
 

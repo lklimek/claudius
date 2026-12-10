@@ -6,7 +6,7 @@ allowed-tools: Read, Grep, Glob, Edit, Write, Bash(git branch --show-current), B
 
 # Merge Base Branch
 
-Merge the remote base branch into the current feature branch: pre-merge analysis, conflict resolution, behavioral change report. **Before syncing**, detect [native stack membership](../git-and-github/references/stacked-prs.md#detect-the-kind), including the bottom layer. For a native layer, skip all merge steps. The coordinator follows the [linear update or repair procedure](../git-and-github/references/stacked-prs.md#native-stacks); delegated workers stop and report. **Output**: summaries only — never dump raw diffs, file contents, or initial state unless asked.
+Merge the remote base branch into the current feature branch: pre-merge analysis, conflict resolution, behavioral change report. **Before syncing**, detect [native stack membership](../git-and-github/references/stacked-prs.md#detect-the-kind), including the bottom layer. For a native layer, skip all merge steps. The coordinator follows the [linear update or repair procedure](../git-and-github/references/stacked-prs.md#native-stacks); delegated workers stop and report. When the user asks to rebase an ordinary or manual-stack branch instead, run `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/branch_rebase.py <remote>/<base> [--old-base <old-parent>] [--test "<cmd>"]` (backup ref, range-diff, patch check, push lease); it never pushes, and the force-push still needs user approval (git-and-github Safety Rule 2). **Output**: summaries only — never dump raw diffs, file contents, or initial state unless asked.
 
 ## 1. Sync
 
