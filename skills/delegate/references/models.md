@@ -43,6 +43,6 @@ Gemini effort is part of the model ID; pick the variant from `agy models`. Resol
 
 ## Escalation
 
-1. **Review rounds** (trigger and count: `delegate` § Review-Round Escalation): after the 3rd review round of a PR that still has blockers, raise the model one level: LOW→MID, MID→TOP, TOP `high`→`xhigh` (Gemini: the next Neon effort variant, if listed). Later rounds step again; TOP `xhigh` is the ceiling.
+1. **Review rounds** (trigger and count: `delegate` § Review-Round Escalation): after the 3rd review round of a PR that still has blockers, raise the model one level: LOW→MID, MID→TOP, TOP `high`→`xhigh` (Gemini: the next Neon effort variant if listed, else no further step). Later rounds step again; TOP `xhigh` is the ceiling.
 2. After a failed TOP `high` then `xhigh` attempt, consult (`delegate` § Consultant), then park the task for the user if still blocked.
 3. **Safety refusal**: when a Codex model declines on safety or security policy grounds (not a technical failure), reroute the same brief to Daybreak, once. A Daybreak decline or failure, or any other safety decline, ends the brief across providers, models and phrasings: stop and report to the user.

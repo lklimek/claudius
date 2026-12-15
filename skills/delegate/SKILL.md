@@ -36,7 +36,7 @@ Before sizing or dispatching workers, apply [git-and-github](../git-and-github/S
 Levels (TOP, MID, LOW), the model per provider, effort, fallbacks, identity fallbacks and escalation: [models.md](references/models.md). Load it before choosing any model; it is the only place that states them. The coordinator picks the level per task.
 
 1. **Explicit model and effort** on every dispatch.
-2. **Reasons**: a dispatch above the identity's fallback carries a one-line reason in the dispatch message (a tracking note only when no message carries it): `escalation: <N> review rounds`, or uncertain adequacy limited to security, consensus- or funds-critical reasoning, cross-cutting design or doctrine, concurrency, or an unreproduced bug. Document size or importance never counts. The catalog's own effort qualifiers need no reason.
+2. **Reasons**: a dispatch above the identity's fallback carries a one-line reason in the dispatch message (a tracking note only when no message carries it): `escalation: <N> review rounds`, or uncertain adequacy limited to security, consensus- or funds-critical reasoning, cross-cutting design or doctrine, concurrency, or an unreproduced bug. Document size or importance never counts. The catalog's own rules (reviews on TOP, effort qualifiers) need no reason.
 
 ## Review-Round Escalation
 
