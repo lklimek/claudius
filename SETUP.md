@@ -144,7 +144,7 @@ Configure the Codex CLI in `~/.codex/config.toml` before using that bridge. Nati
 
 #### Optional Antigravity reviewer
 
-Install and sign in to [Google Antigravity's CLI](https://antigravity.google/docs/cli) (`agy`); full review then adds the Aga reviewer (`delegate` § External Antigravity launcher). Headless runs use your `agy` permission settings and stop at the first action they would ask about, so allow without asking: reading outside the working directory (`allowNonWorkspaceAccess`), writing her output files, and the commands her brief runs (`git`, `gh`, `python3`). Blanket `toolPermission: always-proceed` also lets prompt injection in a reviewed third-party PR run any command; prefer specific allow rules there.
+Install and sign in to [Google Antigravity's CLI](https://antigravity.google/docs/cli) (`agy`); Aga then becomes an eligible independent reviewer in basic and full review (`delegate` § External Antigravity launcher). Headless runs use your `agy` permission settings and stop at the first action they would ask about, so allow without asking: reading outside the working directory (`allowNonWorkspaceAccess`), writing her output files, and the commands her brief runs (`git`, `gh`, `python3`). Blanket `toolPermission: always-proceed` also lets prompt injection in a reviewed third-party PR run any command; prefer specific allow rules there.
 
 #### Built-in stall watchdog
 
@@ -229,7 +229,7 @@ The `memcan` plugin requires Docker Compose for Qdrant (vector DB) and optionall
 | Diziet | `product-design` |
 | Deep Thought | `delegate` — consultant: read-only advice |
 
-Version 10 moves agent logic into skills. In Claude Code, the nine `agents/` identities (`claudius:<identity>`) add personality, model and effort fallbacks (see each file's frontmatter), a least-privilege tool list (except the unrestricted coordinator), and preloaded namespaced skills (`claudius:<skill>`); each body also invokes those skills through the Skill tool, because teammates and `--agent` sessions get no preload. Dispatchers still set model and effort per spawn (`delegate` § Token Economy). In Codex, native workers load the same skills directly. The external Codex launcher instructions are references under `delegate`, loaded conditionally when Codex is available and external delegation is relevant. Without it, delegation continues with available native workers.
+Version 10 moves agent logic into skills. In Claude Code, the nine `agents/` identities (`claudius:<identity>`) add personality, model and effort fallbacks (see each file's frontmatter), a least-privilege tool list (except the unrestricted coordinator), and preloaded namespaced skills (`claudius:<skill>`); each body also invokes those skills through the Skill tool, because teammates and `--agent` sessions get no preload. Dispatchers still set model and effort per spawn (`delegate` § Models). In Codex, native workers load the same skills directly. The external Codex launcher instructions are references under `delegate`, loaded conditionally when Codex is available and external delegation is relevant. Without it, delegation continues with available native workers.
 
 ### Review modes
 
@@ -336,7 +336,7 @@ Copy [`settings.example.json`](settings.example.json) into your project's `.clau
 | `check-pr-comments` | Verify that PR review comments are addressed in code, then reply to or resolve threads; optional triage-compatible report |
 | `architecture` | System boundaries, design trade-offs, dependency evaluation, implementation plans |
 | `coding-best-practices` | Universal rules for TDD, self-review, quality-tool timing, comments, logging and review output, plus the Rust policy (typed errors, cargo wrapper discipline) |
-| `delegate` | Choose whether, how, and at what model and effort tier to delegate work; review-round escalation; the read-only Deep Thought consultant; agent prompt requirements, the single-agent plan/TDD/implement/self-review loop (≤1000 LOC), and durable tracking of delegated work |
+| `delegate` | Choose whether, how, and at what model and effort level to delegate work; review-round escalation; the read-only Deep Thought consultant; agent prompt requirements, the single-agent plan/TDD/implement/self-review loop (≤1000 LOC), and durable tracking of delegated work |
 | `dependabot-merge` | Bulk-process dependabot PRs -- audit, comment, merge safe ones, rebase failures |
 | `git-and-github` | All git/gh commands, GitHub interactions, the commit-push-PR workflow, and access-denied issues |
 | `grand-admiral` | Multi-agent orchestration -- spawning, isolation, coordination, recovery |

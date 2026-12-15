@@ -4,18 +4,18 @@ Optional `agy` (Google Antigravity CLI) dispatch. Load through `delegate` only w
 
 ## When to Enlist Aga
 
-- **Opt-in**, or selected by the review rules (`review-changes` full mode adds her as a reviewer).
+Eligible uses: [delegate § Models](../SKILL.md#models).
 
 ## Model
 
-Code and reviews require Neon. Verify `agy models` lists `gemini-4-neon-high` and pass it with `--model`. Its effort is part of the ID. If Neon is unavailable, tell the user and leave that pass incomplete or use another eligible provider. Other Gemini models are auxiliary only.
+Level, ID verification and fallback: [delegate § Models](../SKILL.md#models); pass the chosen ID as `<model-id>` in the command below.
 
 ## Dispatch
 
 Write the brief to a file (`delegate` § Agent Prompt Requirements) with absolute paths only — worktree, plugin skills, output files — and repository-scoped commands (`git -C <WORKTREE>`, `gh … -R <owner/repo>`): she does not start in the repository, so the brief overrides the producer contract's ban on `git -C`. Then, in the background:
 
 ```bash
-env -C <CWD> agy -p "Read <BRIEF_FILE> and follow it." --model gemini-4-neon-high --print-timeout 45m
+env -C <CWD> agy -p "Read <BRIEF_FILE> and follow it." --model <model-id> --print-timeout 45m
 ```
 
 - **Working directory** `<CWD>`: `agy` runs hooks and rules from its working directory's `.agents/`. For work on a repository you do not control (reviews), create a new empty directory outside any git checkout (`mktemp -d` when the scratch directory sits in one); for implementation, use her pre-created worktree (`grand-admiral` § Worktree Isolation). `env -C` is GNU; elsewhere start `agy` from `<CWD>`.
