@@ -34,10 +34,11 @@ Write the prompt to a file — never inline it as a shell argument (nested quote
 
 Every dispatch prompt must identify a leaf worker, prohibit peer dispatch, and supply the role's skill paths. Review workers must load `report-format` and `severity`; implementation workers load `coding-best-practices`. Do not suppress role dependencies.
 
-Select `<family>` and `<effort>` per § Routing (a resolver warning on stderr ends the command: model unavailable). Replace `<plugin-root>` with the installed plugin's absolute path.
+Select `<family>` and `<effort>` per § Routing (any resolver warning or error is printed and ends the command: model unavailable). Replace `<plugin-root>` with the installed plugin's absolute path.
 
 ```bash
-err=$(mktemp) && model=$(python3 "<plugin-root>/scripts/codex_model.py" <family> 2>"$err") && [ ! -s "$err" ] &&
+out=$(python3 "<plugin-root>/scripts/codex_model.py" <family> 2>&1) &&
+case "$out" in *[[:space:]]*) echo "$out" >&2; false;; esac && model=$out &&
 node "$CODEX_ROOT/scripts/codex-companion.mjs" task \
   --cwd <worktree-abs-path> \
   --prompt-file <scratch-abs-path>/<descriptive-name>.txt \
