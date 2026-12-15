@@ -8,7 +8,7 @@ Honor any explicit user model choice and the user's current usage-limit instruct
 
 | Provider | Model | Select | Allowed uses | Effort | If unavailable | Use when |
 |---|---|---|---|---|---|---|
-| Claude | `opus` | Agent `model: opus` | code, review, auxiliary | `high`; `xhigh` when expected to exceed 30 min (multi-hour fix loop, whole-PR review over 2000 lines) | another eligible provider at the tier | tier S; most identities |
+| Claude | `opus` | Agent `model: opus` | code, review, auxiliary | `high`; `xhigh` when expected to exceed 30 min (multi-hour fix loop, whole-PR review over 2000 lines) | another eligible provider at the tier | tier S; most identities; large-context (1M) reading such as Adams' cross-repository pass |
 | Claude | `sonnet` | `model: sonnet` | code, auxiliary | tier I `high` (`medium` when the brief names the exact files and expected change); tier R `medium` | another eligible provider at the tier | tiers I and R |
 | Claude | `haiku` | `model: haiku` | auxiliary | `medium`; `low` only for a single known-path read or one-field answer | any eligible worker | tier M; built-in `Explore` searches (it runs on Opus unless the call sets a model) |
 | Claude | `fable` | `model: fable` | auxiliary: read-only consultant | `high`; `xhigh` only when the user names it | none; park the task for the user | Deep Thought (`delegate` § Consultant) |

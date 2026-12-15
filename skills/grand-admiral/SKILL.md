@@ -47,7 +47,7 @@ Names are optional identities. In Claude, dispatch the `claudius:<identity>` age
 | Adams | `review-changes` — global-optimum and reuse pass |
 | Marvin | `review-changes` — requirements, correctness, and consistency pass |
 | Deep Thought | `delegate` § Consultant — read-only advice, not a worker |
-| Aga (Agnieszka) | Google Antigravity (`agy`) worker: independent reviewer (basic or full review, two-provider gate) or opt-in code; no agent type: `delegate` § External Antigravity launcher |
+| Aga (Agnieszka) | Google Antigravity (`agy`) worker (uses: `delegate` § Models); no agent type: `delegate` § External Antigravity launcher |
 
 **Bilby builds, Marvin breaks.** Marvin reports findings but NEVER fixes; fixes go back to Bilby (SendMessage if still running, else a new spawn).
 

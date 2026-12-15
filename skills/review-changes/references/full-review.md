@@ -4,7 +4,7 @@ Run in a coordinator context. Apply `delegate` § Independent Verification. If i
 
 ## Core passes
 
-Use the host's worker API or an available alternative tool: in Claude, the listed identity as the agent type; elsewhere, generic workers. Either way, explicitly supply the listed skill/pass paths and set each model and effort per `delegate` § Models — tier S for all three passes (security, global optimum and reuse, requirements/path analysis); Adams' cross-repository reading needs a large-context model (Claude: Opus, 1M). `<role>` is the token used for file names and `prepare` labels.
+Use the host's worker API or an available alternative tool: in Claude, the listed identity as the agent type; elsewhere, generic workers. Either way, explicitly supply the listed skill/pass paths and set each model and effort per `delegate` § Models — tier S for all three passes (security, global optimum and reuse, requirements/path analysis); Adams' cross-repository reading needs a large-context model (`delegate` § Models). `<role>` is the token used for file names and `prepare` labels.
 
 | Name / Claude identity | `<role>` | Skill / pass | Focus |
 |---|---|---|---|
