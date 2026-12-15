@@ -4,7 +4,7 @@ Optional `agy` (Google Antigravity CLI) dispatch. Load through `delegate` only w
 
 ## When to Enlist Aga
 
-- **Opt-in**, or selected by the review rules (`review-changes` full mode adds her as a reviewer).
+- **Any independent review** (basic or full, and as the second provider of the two-provider gate), with Neon `high`; no opt-in needed. Code and other work: when the user opts in or the dispatch rules select her.
 
 ## Model
 

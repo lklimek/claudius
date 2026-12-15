@@ -9,7 +9,7 @@ allowed-tools: Read, Grep, Glob, Write, Edit, Bash(git log *), Bash(git diff *),
 
 ## Modes
 
-- **Basic** (default, including an unspecified “review”): one independent tier-S reviewer, subject to the two-provider gate below. Verify requirements and all execution paths through the changed code, regardless of diff size.
+- **Basic** (default, including an unspecified “review”): one independent tier-S reviewer (Claude, Codex Astra, or agy Neon `high`), subject to the two-provider gate below. Verify requirements and all execution paths through the changed code, regardless of diff size.
 - **Full** (explicit “full review” or “grumpy review”): independent security, global-optimum/reuse, and adversarial passes on the same coverage baseline. Never downgrade a full review because the diff is small.
 - **Validate** (“validate findings”, `validate <report.json>`): skip §1–§4; run the opt-in AI validation pass of §5 on an existing consolidated report.
 

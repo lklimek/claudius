@@ -35,8 +35,8 @@ Before sizing or dispatching workers, apply [git-and-github](../git-and-github/S
 
 | ID | Tasks | Claude | Codex ([Routing](references/external-codex-dispatch.md#routing)) | Gemini |
 |---|---|---|---|---|
-| S | Every code review pass; security (crypto, auth/key handling, network/transport, deserialization, untrusted input, dependency audits, every dependency bump until `review-dependency` clears it, large or opaque diffs); consensus; funds/wallet; concurrency; architecture and planning; requirements/path analysis; substantive or risky implementation; unreproduced bugs; cross-cutting doctrine | `opus` `high`; `xhigh` when expected to exceed 30 min (multi-hour fix loop, whole-PR review over 2000 lines) | Astra `high`; code outside Routing's Astra list: Sol `xhigh` | Neon `high`, reviews |
-| I | Well-specified few-file changes, bug fixes with a clear repro, tests, refactors, dependency bumps `review-dependency` classified as non-security, lint fixes | `sonnet` `high`; `medium` when the brief names the exact files and expected change | Sol `high` | — |
+| S | Every code review pass; security (crypto, auth/key handling, network/transport, deserialization, untrusted input, dependency audits, every dependency bump until `review-dependency` clears it, large or opaque diffs); consensus; funds/wallet; concurrency; architecture and planning; requirements/path analysis; substantive or risky implementation; unreproduced bugs; cross-cutting doctrine | `opus` `high`; `xhigh` when expected to exceed 30 min (multi-hour fix loop, whole-PR review over 2000 lines) | Astra `high`; code: `xhigh` when large or risky | Neon `high`, reviews |
+| I | Well-specified few-file changes, bug fixes with a clear repro, tests, refactors, dependency bumps `review-dependency` classified as non-security, lint fixes | `sonnet` `high`; `medium` when the brief names the exact files and expected change | Astra `high` | — |
 | R | Docs and documentation review passes, translation and localisation (normative text included), PR/issue text, TODO grooming, research and reading summaries, CI-log triage, thread summaries, conflict-free base merges, CI watch | `sonnet` `medium` | Sol `medium` | — |
 | M | File location, field extraction, small known edits, lookups, searches | `haiku` `medium`; `low` only for a single known-path read or one-field answer | Luna `medium` | — |
 
@@ -50,7 +50,7 @@ Identity fallbacks: `opus` `high` for Claudius, Bilby, Nagatha, Diziet, Adams, S
 
 ### Review-Round Escalation
 
-1. **Trigger**: a task on a PR with more than 5 review rounds goes up one tier: M→R, R→I, I→S; S stays S at `xhigh` (Claude `opus`). Codex: code escalated to or within S goes to Astra `high`, work already on Astra to `xhigh`; other steps follow the target tier's column. Reason line: `escalation: <N> review rounds`.
+1. **Trigger**: a task on a PR with more than 5 review rounds goes up one tier: M→R, R→I, I→S; S stays S at `xhigh` (Claude `opus`). Codex: code goes to Astra `xhigh`; other steps follow the target tier's column. Reason line: `escalation: <N> review rounds`.
 2. **Review round**: one distinct `commit_id` among the PR's submitted reviews (GitHub Reviews API) by anyone but the PR author that are `CHANGES_REQUESTED`, or `COMMENTED` with a non-blank body or at least one inline comment that is not a thread reply. Several such reviews on one head count once. `APPROVED`, `DISMISSED` and `PENDING` reviews, reply-only reviews, conversation-tab comments and local pre-push reviews never count.
 3. **Count** read-only: `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/review_rounds.py <owner/repo> <pr>` prints `review_rounds: <N> @ <head sha>`.
 4. **Recount** at each round close (`pr-fleet` § Round close) and before every dispatch for that PR; the count comes from the script, not from notes. Only when the script cannot run, count by hand and note the result (§ Tracking).
@@ -124,7 +124,7 @@ One agent at tier I or S (§ Tiers; Codex per [Routing](references/external-code
 2. **TDD** — tests first; they must fail before implementation.
 3. **Implement** — until tests pass.
 4. **Self-review** the full diff: correctness, edge cases, duplication, comment discipline, formatting/linting (`coding-best-practices`). This author check precedes any required independent review.
-5. **Self-fix, then repeat 4–5** until a pass finds nothing new; cap at 5 passes (Codex Sol: 2, for Astra handover per Routing), then stop and report the remainder.
+5. **Self-fix, then repeat 4–5** until a pass finds nothing new; cap at 5 passes, then stop and report the remainder.
 
 Out-of-scope findings go in the final report, never fixed inline (`coding-best-practices` § Cross-Cutting Rules, PR scope). Ambiguous requirement, no reproduction, or a capped loop → surface to the coordinator rather than guess. The agent commits and stops. The coordinator completes required local review and fixes before pushing per `git-and-github` § Before Every Push. Final report: approach, tests added, self-review passes, fixes applied, what was left out of scope.
 
