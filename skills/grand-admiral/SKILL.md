@@ -57,7 +57,7 @@ Names are optional identities. In Claude, dispatch the `claudius:<identity>` age
 
 ## Spawning
 
-- **Before the first worker dispatch load `delegate`** — it owns whether to spawn, model and effort (`delegate` § Token Economy), prompt contents, and tracking. Use the host's native worker API.
+- **Before the first worker dispatch load `delegate`** — it owns whether to spawn, model and effort (`delegate` § Models), prompt contents, and tracking. Use the host's native worker API.
 - **Monitoring is mandatory**: use native lifecycle/status tools for native workers; external Claude teams and launcher jobs use the stall watchdog (§ Recovery → Stall Watchdog). Never assume a different host exposes Claude's Monitor or SendMessage APIs.
 - Dispatch independent workers in parallel up to host capacity and queue excess work. Collect every result before final handoff.
 - Use returned native worker IDs for messaging and lifecycle. On Claude, generic named `Agent` workers join the implicit team and use `SendMessage`. Scope every worker explicitly.

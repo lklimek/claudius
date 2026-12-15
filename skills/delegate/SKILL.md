@@ -41,7 +41,7 @@ Before sizing or dispatching workers, apply [git-and-github](../git-and-github/S
 | M | File location, field extraction, small known edits, lookups, searches |
 
 1. **Explicit model and effort** on every dispatch ([§ Models](#models)).
-2. **Reasons**: a dispatch above the task's tier, or above the identity's fallback, carries a one-line reason in the dispatch message (a tracking note only when no message carries it): `escalation: <N> review rounds`, or uncertain adequacy limited to security, consensus- or funds-critical reasoning, cross-cutting design or doctrine, concurrency, or an unreproduced bug. Document size or importance never counts. The catalog's own effort qualifiers (such as `xhigh` when expected to exceed 30 min) need no reason. Below an identity's fallback but within the task's tier needs no reason; never dispatch below the task's tier without one.
+2. **Reasons**: a dispatch above the task's tier, or above the identity's fallback, carries a one-line reason in the dispatch message (a tracking note only when no message carries it): `escalation: <N> review rounds`, or uncertain adequacy limited to security, consensus- or funds-critical reasoning, cross-cutting design or doctrine, concurrency, or an unreproduced bug. Document size or importance never counts. The catalog's own effort qualifiers need no reason. Below an identity's fallback but within the task's tier needs no reason; never dispatch below the task's tier without one.
 3. **Fidelity-critical translation**: tier R translates; a tier-S pass reviews the result.
 
 ### Review-Round Escalation
@@ -66,7 +66,7 @@ Which model and effort each tier gets, what each model may be used for, resolver
 
 Before a tier-I or tier-S dispatch, assemble a concise context packet proportional to the task. Reuse known context; bound discovery to what removes likely repeated searches. For a small, obvious task, existing paths and references may suffice; skip a separate discovery worker when its dispatch and handoff would cost more than direct execution.
 
-Use the coordinator for bounded lookups, or a reused/suitably cheaper worker for mechanical discovery under the dispatch rules above. Choose its tier per § Token Economy.
+Use the coordinator for bounded lookups, or a reused/suitably cheaper worker for mechanical discovery under the dispatch rules above. Choose its tier per § Models.
 
 Supply the packet alongside the required brief and context digest:
 

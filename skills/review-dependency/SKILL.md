@@ -45,7 +45,7 @@ Every flagged file/commit is explicit input to step 3.
 
 ## 3. Security Audit
 
-Dispatch one tier-S worker (`delegate` § Token Economy), nicknamed Smythe (in Claude, the `claudius:security-engineer-smythe` identity), on the cloned source at `$SESSION_DIR/<package-name>`. Explicitly load [security-best-practices](../security-best-practices/SKILL.md), including its audit pass and dependencies; the same worker owns vulnerability research. Use native host dispatch per `delegate`.
+Dispatch one tier-S worker (`delegate` § Models), nicknamed Smythe (in Claude, the `claudius:security-engineer-smythe` identity), on the cloned source at `$SESSION_DIR/<package-name>`. Explicitly load [security-best-practices](../security-best-practices/SKILL.md), including its audit pass and dependencies; the same worker owns vulnerability research. Use native host dispatch per `delegate`.
 
 - **Primary scope**: the old..new diff, and every file/commit step 2d flagged — verify directly; the changelog's silence is not evidence of safety.
 - **Secondary**: security-critical code paths relevant to the library's purpose.

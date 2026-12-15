@@ -79,7 +79,7 @@ It scans the diff, not findings: run it once before dispatch, batched with the s
 
 ## 2. Basic Review
 
-1. Load [delegate](../delegate/SKILL.md) and dispatch the reviewer roster required by Modes and the two-provider gate. Set each reviewer's model and effort explicitly at tier S (`delegate` § Token Economy; Claude: preferably the `claudius:qa-engineer-marvin` identity). Apply `delegate` § Independent Verification. Give each reviewer the requirements, scope, § 1 Brief items, § Reviewer pass, and absolute paths to its references.
+1. Load [delegate](../delegate/SKILL.md) and dispatch the reviewer roster required by Modes and the two-provider gate. Set each reviewer's model and effort explicitly at tier S (`delegate` § Models; Claude: preferably the `claudius:qa-engineer-marvin` identity). Apply `delegate` § Independent Verification. Give each reviewer the requirements, scope, § 1 Brief items, § Reviewer pass, and absolute paths to its references.
 2. If a required independent reviewer is unavailable, report incomplete coverage. Author self-review and sampled paths leave the independent coverage requirement open.
 3. Collect each reviewer's findings and coverage artifact. Verify coverage of every requirement and changed symbol. Run §4 with `qa:<path>` and, for a second provider, `qa-<provider>:<path>`, plus lint and caller-supplied files such as Pass C. Include coverage status in the executive summary.
 

@@ -34,15 +34,15 @@ Write the prompt to a file — never inline it as a shell argument (nested quote
 
 Every dispatch prompt must identify a leaf worker, prohibit peer dispatch, and supply the role's skill paths. Review workers must load `report-format` and `severity`; implementation workers load `coding-best-practices`. Do not suppress role dependencies.
 
-Select the model per § Routing. This example resolves Astra for code. Replace `<plugin-root>` with the installed plugin's absolute path.
+Select `<family>` and `<effort>` per § Routing and check the resolver's stderr. Replace `<plugin-root>` with the installed plugin's absolute path.
 
 ```bash
-model=$(python3 "<plugin-root>/scripts/codex_model.py" astra) &&
+model=$(python3 "<plugin-root>/scripts/codex_model.py" <family>) &&
 node "$CODEX_ROOT/scripts/codex-companion.mjs" task \
   --cwd <worktree-abs-path> \
   --prompt-file <scratch-abs-path>/<descriptive-name>.txt \
   --write --background \
-  --model "$model" --effort high
+  --model "$model" --effort <effort>
 ```
 
 - **`--cwd <worktree-abs-path>` binds the broker/workspace slug to the intended worktree** — pass it on every dispatch; never rely on the shell's cwd or on prompt text telling Codex to `cd` (zero effect — rule 3).
