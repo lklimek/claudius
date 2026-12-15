@@ -40,7 +40,7 @@ A round closes only with the CI result on the pushed head. Red CI is a finding o
 
 ## Base updates
 
-Push to take in the base only when the PR conflicts with it or CI is red because of it, together with the round's fixes when there are any. Other pushes take it in through `git-and-github` § Before Every Push. For native stacks, use the [linear update and repair procedure](../git-and-github/references/stacked-prs.md#native-stacks). Existing merge commits on a layer block readiness and justify a repair push. Never update a PR that waits only for the maintainer — a new head resets bot reviews, CI, and approvals.
+Push to take in the base only when the PR conflicts with it or CI is red because of it, together with the round's fixes when there are any. Other pushes take it in through `git-and-github` § Before Every Push. For native stacks, use the [linear update and repair procedure](../git-and-github/references/stacked-prs.md#native-stacks), only in the cases it allows: a merged parent alone never triggers a restack. Existing merge commits on a layer block readiness and justify a repair push. Never update a PR that waits only for the maintainer — a new head resets bot reviews, CI, and approvals.
 
 ## Merge question
 
