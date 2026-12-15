@@ -8,14 +8,14 @@ Eligible uses: [delegate § Models](../SKILL.md#models).
 
 ## Model
 
-Model, verification and fallback: [delegate § Models](../SKILL.md#models); pass the Neon ID as `<neon-id>` in the command below.
+Level, ID verification and fallback: [delegate § Models](../SKILL.md#models); pass the chosen ID as `<model-id>` in the command below.
 
 ## Dispatch
 
 Write the brief to a file (`delegate` § Agent Prompt Requirements) with absolute paths only — worktree, plugin skills, output files — and repository-scoped commands (`git -C <WORKTREE>`, `gh … -R <owner/repo>`): she does not start in the repository, so the brief overrides the producer contract's ban on `git -C`. Then, in the background:
 
 ```bash
-env -C <CWD> agy -p "Read <BRIEF_FILE> and follow it." --model <neon-id> --print-timeout 45m
+env -C <CWD> agy -p "Read <BRIEF_FILE> and follow it." --model <model-id> --print-timeout 45m
 ```
 
 - **Working directory** `<CWD>`: `agy` runs hooks and rules from its working directory's `.agents/`. For work on a repository you do not control (reviews), create a new empty directory outside any git checkout (`mktemp -d` when the scratch directory sits in one); for implementation, use her pre-created worktree (`grand-admiral` § Worktree Isolation). `env -C` is GNU; elsewhere start `agy` from `<CWD>`.

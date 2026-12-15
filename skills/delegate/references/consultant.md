@@ -7,7 +7,7 @@ In Claude, dispatch `claudius:consultant-deep-thought`; other hosts use a read-o
    b. a design trade-off has no clear winner after the architecture pass;
    c. agents, reviewers or sources give conflicting evidence;
    d. author and reviewer still dispute a finding after one exchange;
-   e. a tier-S task failed at `xhigh`, before parking it.
+   e. a TOP task failed at `xhigh`, before parking it.
    Never for routine tasks or tasks that merely feel important.
 2. **Packet**: the coordinator prepares a bounded `delegate` § Context Preparation packet plus the exact question and the decision it feeds, what was tried and ruled out with evidence, and the constraints.
 3. **Dispatch**: Model and effort per [delegate § Models](../SKILL.md#models). Read-only: no edits, builds, shell or long tasks. It messages only the coordinator that asked.

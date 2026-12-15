@@ -1,6 +1,6 @@
 ---
 name: delegate
-description: "This skill should be used before delegating work to an agent (one spawn or a whole wave) and when the user says \"spawn an agent\", \"delegate this\", \"parallelize this\", \"use a subagent\", \"send this to Codex\", \"use Codex Astra\", \"ask Aga\", \"use Antigravity\", or \"ask Deep Thought\". It covers the spawn decision (inline vs spawn, model and effort tier, batching), review-round escalation, the read-only consultant, required prompt contents, WHAT-not-HOW development briefs with the one-agent plan/TDD/implement/self-review loop for changes up to 1000 LOC, durable tracking of multi-step work, and external Codex dispatch, job monitoring, and broker recovery."
+description: "This skill should be used before delegating work to an agent (one spawn or a whole wave) and when the user says \"spawn an agent\", \"delegate this\", \"parallelize this\", \"use a subagent\", \"send this to Codex\", \"use Codex Astra\", \"ask Aga\", \"use Antigravity\", or \"ask Deep Thought\". It covers the spawn decision (inline vs spawn, model and effort level, batching), review-round escalation, the read-only consultant, required prompt contents, WHAT-not-HOW development briefs with the one-agent plan/TDD/implement/self-review loop for changes up to 1000 LOC, durable tracking of multi-step work, and external Codex dispatch, job monitoring, and broker recovery."
 ---
 
 # Delegate
@@ -16,7 +16,7 @@ Before sizing or dispatching workers, apply [git-and-github](../git-and-github/S
 1. **Total scope size** — sum the estimated diff (excluding comments) across the whole batch, not per item. Under ~300 lines total (soft): do it in the coordinator, or reuse a worker already live in scope through native messaging. Required independent reviews are exempt from this size threshold.
 2. **Genuine parallelism** — a real wall-clock or file-independence need, or would sequential merely take "a bit longer"? No real need → one agent, sequential. Tightly coupled cross-file work → one agent, never a parallel split.
 3. **Reuse** — an agent already live in the same file/domain scope? → `SendMessage` it (`grand-admiral` § Agent Reuse).
-4. **Model tier and context** — set model and effort explicitly on every dispatch (§ Models); identity frontmatter is only a fallback. Prepare the context packet before a tier-I or tier-S dispatch (§ Context Preparation).
+4. **Model level and context** — pick the level and set model and effort explicitly on every dispatch (§ Models); identity frontmatter is only a fallback. Prepare the context packet before a MID or TOP dispatch (§ Context Preparation).
 5. **Worktree** — code-mutating agents: pre-create it and inject the resolved SHA; never rely on `isolation: "worktree"` (`grand-admiral` § Worktree Isolation).
 6. **Monitoring** — track native worker IDs or external launcher jobs per `grand-admiral` § Recovery → Stall Watchdog.
 7. **Development work?** — brief the goal, acceptance criteria, and supporting context (§ Development-Work Delegation).
@@ -27,33 +27,23 @@ Before sizing or dispatching workers, apply [git-and-github](../git-and-github/S
 ## Token Economy
 
 1. **Spawn discipline**: inline small/sequential work in the warm parent context. Spawn ONLY for genuinely parallel independent work, large scope (~20k+ output tokens, many files), or required context isolation.
-2. **Provider and model**: per [§ Models](#models), at the task's tier (§ Tiers). Read dependency source even after a passing scan.
+2. **Provider and model**: per [§ Models](#models). Read dependency source even after a passing scan.
 3. **Read discipline**: Grep/Glob first, Read with offset/limit. Delegate unavoidably large fetches for concise extraction (`git-and-github` § Context Management).
 4. **Coordinator context**: the inline-vs-spawn axis is bounded-vs-bulk, not small-vs-large. Inline only BOUNDED work; anything pulling in bulk or unbounded data (large files, logs, wide searches) goes to a disposable subagent so those bytes never enter the coordinator's context. For long sessions, record completed work (§ Tracking) and rely on compaction rather than carrying full history.
 
-### Tiers
+## Models
 
-| ID | Tasks |
-|---|---|
-| S | Every code review pass; security (crypto, auth/key handling, network/transport, deserialization, untrusted input, dependency audits, every dependency bump until `review-dependency` clears it, large or opaque diffs); consensus; funds/wallet; concurrency; architecture and planning; requirements/path analysis; substantive or risky implementation; unreproduced bugs; cross-cutting doctrine |
-| I | Well-specified few-file changes, bug fixes with a clear repro, tests, refactors, dependency bumps `review-dependency` classified as non-security, lint fixes |
-| R | Docs and documentation review passes, translation and localisation (normative text included), PR/issue text, TODO grooming, research and reading summaries, CI-log triage, thread summaries, conflict-free base merges, CI watch |
-| M | File location, field extraction, small known edits, lookups, searches |
+Levels (TOP, MID, LOW), the model per provider, effort, fallbacks, identity fallbacks and escalation: [models.md](references/models.md). Load it before choosing any model; it is the only place that states them. The coordinator picks the level per task.
 
-1. **Explicit model and effort** on every dispatch ([§ Models](#models)).
-2. **Reasons**: a dispatch above the task's tier, or above the identity's fallback, carries a one-line reason in the dispatch message (a tracking note only when no message carries it): `escalation: <N> review rounds`, or uncertain adequacy limited to security, consensus- or funds-critical reasoning, cross-cutting design or doctrine, concurrency, or an unreproduced bug. Document size or importance never counts. The catalog's own effort qualifiers need no reason. Below an identity's fallback but within the task's tier needs no reason; never dispatch below the task's tier without one.
-3. **Fidelity-critical translation**: tier R translates; a tier-S pass reviews the result.
+1. **Explicit model and effort** on every dispatch.
+2. **Reasons**: a dispatch above the identity's fallback carries a one-line reason in the dispatch message (a tracking note only when no message carries it): `escalation: <N> review rounds`, or uncertain adequacy limited to security, consensus- or funds-critical reasoning, cross-cutting design or doctrine, concurrency, or an unreproduced bug. Document size or importance never counts. The catalog's own effort qualifiers need no reason.
 
-### Review-Round Escalation
+## Review-Round Escalation
 
-1. **Trigger**: a task on a PR with more than 5 review rounds goes up one tier: M→R, R→I, I→S. Models after escalation: [models.md](references/models.md) § Escalation. Reason line: `escalation: <N> review rounds`.
+1. **Trigger**: the 3rd review round of a PR that still has blockers (open `CHANGES_REQUESTED` or unresolved blocking threads), and every later round. The model goes up one level: [models.md](references/models.md) § Escalation. Reason line: `escalation: <N> review rounds`.
 2. **Review round**: one distinct `commit_id` among the PR's submitted reviews (GitHub Reviews API) by anyone but the PR author that are `CHANGES_REQUESTED`, or `COMMENTED` with a non-blank body or at least one inline comment that is not a thread reply. Several such reviews on one head count once. `APPROVED`, `DISMISSED` and `PENDING` reviews, reply-only reviews, conversation-tab comments and local pre-push reviews never count.
 3. **Count** read-only: `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/review_rounds.py <owner/repo> <pr>` prints `review_rounds: <N> @ <head sha>`.
 4. **Recount** at each round close (`pr-fleet` § Round close) and before every dispatch for that PR; the count comes from the script, not from notes. Only when the script cannot run, count by hand and note the result (§ Tracking).
-
-## Models
-
-Which model and effort each tier gets, what each model may be used for, resolvers, fallbacks, effort defaults, identity fallbacks and escalation: [models.md](references/models.md). Load it before choosing any model. It is the only place that states them; other files link here.
 
 ## Independent Verification
 
@@ -64,9 +54,9 @@ Which model and effort each tier gets, what each model may be used for, resolver
 
 ## Context Preparation
 
-Before a tier-I or tier-S dispatch, assemble a concise context packet proportional to the task. Reuse known context; bound discovery to what removes likely repeated searches. For a small, obvious task, existing paths and references may suffice; skip a separate discovery worker when its dispatch and handoff would cost more than direct execution.
+Before a MID or TOP dispatch, assemble a concise context packet proportional to the task. Reuse known context; bound discovery to what removes likely repeated searches. For a small, obvious task, existing paths and references may suffice; skip a separate discovery worker when its dispatch and handoff would cost more than direct execution.
 
-Use the coordinator for bounded lookups, or a reused/suitably cheaper worker for mechanical discovery under the dispatch rules above. Choose its tier per § Models.
+Use the coordinator for bounded lookups, or a reused/suitably cheaper worker for mechanical discovery under the dispatch rules above. Choose its level per § Models.
 
 Supply the packet alongside the required brief and context digest:
 
@@ -75,7 +65,7 @@ Supply the packet alongside the required brief and context digest:
 - Related tests, documented validation commands, and any existing reproduction evidence.
 - Open questions; separate verified observations from hypotheses. Prefer paths and short excerpts over whole files or raw search output.
 
-Treat candidate files as starting points, not implementation boundaries. Leave diagnosis and solution design to the tier-I or tier-S worker; require it to verify key evidence against live files and expand discovery as needed. Assess savings by total task cost, including discovery, handoff, repeated searches, and rework.
+Treat candidate files as starting points, not implementation boundaries. Leave diagnosis and solution design to the MID or TOP worker; require it to verify key evidence against live files and expand discovery as needed. Assess savings by total task cost, including discovery, handoff, repeated searches, and rework.
 
 ## Scaling
 
@@ -118,7 +108,7 @@ Before spawning (skip for trivial tasks): `search(query="<2-4 keywords: domain t
 
 ### Single-Agent Loop (bug fix or change ≤1000 LOC)
 
-One agent at tier I or S (§ Tiers, § Models; follow any standing dev-routing preference) runs the implementation cycle, with no phase handoffs within it. The coordinator then applies the independent-review threshold in `coding-best-practices` § Workflow Discipline. Put the loop in its brief:
+One agent (level per § Models; follow any standing dev-routing preference) runs the implementation cycle, with no phase handoffs within it. The coordinator then applies the independent-review threshold in `coding-best-practices` § Workflow Discipline. Put the loop in its brief:
 
 1. **Plan** — investigate, decide the approach, note it briefly before writing code.
 2. **TDD** — tests first; they must fail before implementation.
@@ -130,7 +120,7 @@ Out-of-scope findings go in the final report, never fixed inline (`coding-best-p
 
 ## Consultant
 
-Deep Thought gives read-only advice, not verdicts; it is not a worker tier. When a diagnosis is stuck, a design trade-off ties, evidence conflicts, a finding stays disputed, or a tier-S task failed, or when acting as Deep Thought, load [consultant.md](references/consultant.md): triggers, packet, dispatch, answer and its use.
+Deep Thought gives read-only advice, not verdicts; it is not a worker level. When a diagnosis is stuck, a design trade-off ties, evidence conflicts, a finding stays disputed, or a TOP task failed, or when acting as Deep Thought, load [consultant.md](references/consultant.md): triggers, packet, dispatch, answer and its use.
 
 ## Tracking
 

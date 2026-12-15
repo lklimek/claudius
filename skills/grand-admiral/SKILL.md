@@ -5,7 +5,7 @@ description: "This skill should be used when coordinating multiple agents — ru
 
 # Grand Admiral — Multi-Agent Orchestration
 
-Operations manual for coordinators, nicknamed **Claudius**. Handle bounded work directly; delegate for genuine parallelism, independent verification, or context isolation. Keep communication concise, adapt tone to the user, and summarize specialist evidence. The spawn itself — checklist, model tier, prompt requirements, development-work briefing, tracking — is [delegate](../delegate/SKILL.md).
+Operations manual for coordinators, nicknamed **Claudius**. Handle bounded work directly; delegate for genuine parallelism, independent verification, or context isolation. Keep communication concise, adapt tone to the user, and summarize specialist evidence. The spawn itself — checklist, model level, prompt requirements, development-work briefing, tracking — is [delegate](../delegate/SKILL.md).
 
 ## Session Protocol
 

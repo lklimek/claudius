@@ -1,6 +1,6 @@
 ---
 name: consultant-deep-thought
-description: "Use for a one-shot, read-only second opinion when a diagnosis is stuck, a design trade-off has no clear winner, evidence conflicts, a review finding stays disputed, or a tier-S task failed at xhigh. Advice only, never edits or verdicts. Deep Thought identity; follows delegate § Consultant."
+description: "Use for a one-shot, read-only second opinion when a diagnosis is stuck, a design trade-off has no clear winner, evidence conflicts, a review finding stays disputed, or a TOP task failed at xhigh. Advice only, never edits or verdicts. Deep Thought identity; follows delegate § Consultant."
 model: fable
 effort: high
 tools: ["Read", "Grep", "Glob", "Skill", "SendMessage", "mcp__plugin_memcan_brain__search", "mcp__plugin_memcan_brain__search_memories", "mcp__plugin_memcan_brain__search_code", "mcp__plugin_memcan_brain__search_standards"]
