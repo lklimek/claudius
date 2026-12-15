@@ -16,20 +16,11 @@ Optional `codex-companion.mjs` bridge. Load the launcher instructions through `d
 
 ## When to Enlist Codex
 
-Select Codex per [Token Economy](../SKILL.md#token-economy) and the applicable review rules. Role skills work on either host.
+Select Codex per [delegate § Models](../SKILL.md#models) and the applicable review rules. Role skills work on either host.
 
 ## Routing
 
-Apply this policy to native Codex workers and external jobs. Honor any explicit user model choice. Set the model and effort explicitly.
-
-- **Code: always Astra `high` or higher, never Sol**: every code change (few-file changes, bug fixes, tests, refactors, lint, dependency bumps, and cross-crate root cause, concurrency, security, crypto, consensus, wallet or funds code, large ambiguous specs). **Astra `xhigh`** for large (many files or several hundred changed code lines) or risky work. Architecture and planning: Astra `high`.
-- **Every Codex code review uses Astra `high` or higher**, whatever its size; documentation review passes follow tier R.
-- **Sol only for auxiliary non-code work**: tier R (docs and documentation review, translation, summaries, PR/issue text, CI-log triage) at `medium`; tier M uses Luna `medium` ([delegate § Tiers](../SKILL.md#tiers)).
-- **Daybreak on safety refusal, once**: when Sol or Astra declines any task (reviews and security or exploit work included) on safety or security policy grounds (not a technical failure), reroute the same brief to Daybreak at `high`. From `$CODEX_HOME/models_cache.json` (default `~/.codex/models_cache.json`), use the listed latest Daybreak alias supporting `high` (for example `gpt-daybreak-blue-latest`), else the newest listed Daybreak supporting `high`. If none is listed or Daybreak declines or fails, stop and report to the user; never try other models.
-- **Review-round escalation** ([delegate § Review-Round Escalation](../SKILL.md#review-round-escalation)) applies first.
-- **Fix-round escalation**: code already at Astra `high` rises to `xhigh` on a reported or visible blocker, or after 2 fix rounds (self-fix, test, CI, or review), continuing from the existing diff and logs, not from scratch (models under-report blockers). After a failed Astra `high` then `xhigh` attempt, consult ([delegate § Consultant](../SKILL.md#consultant)), then park the task for the user if still blocked.
-- **Record each attempt once** ([tracking](../SKILL.md#tracking)), in the same call that collects the job result: model, effort, first pass or escalation, trigger, outcome.
-- Resolve Sol, Astra or Luna at dispatch time with [the resolver](../../../scripts/codex_model.py) and the selected family. Check stderr even on exit 0. A missing or unsuitable catalog, pinned-fallback warning, or account access denial makes that model unavailable. Report the reason, including Trusted Access restrictions for Astra, then use an eligible Claude model of the same tier or stop. Never substitute Sol or Daybreak for an unavailable Astra, code included.
+Model, effort, escalation, fallbacks and safety-refusal handling for native workers and external jobs: [delegate § Models](../SKILL.md#models). Set model and effort explicitly. Record each attempt once ([tracking](../SKILL.md#tracking)), in the same call that collects the job result: model, effort, first pass or escalation, trigger, outcome.
 
 ## Direct Dispatch
 

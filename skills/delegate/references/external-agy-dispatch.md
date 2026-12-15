@@ -4,11 +4,11 @@ Optional `agy` (Google Antigravity CLI) dispatch. Load through `delegate` only w
 
 ## When to Enlist Aga
 
-- **Any independent review** (basic or full, and as the second provider of the two-provider gate), with Neon `high`; no opt-in needed. Code and other work: when the user opts in or the dispatch rules select her.
+Eligible uses: [delegate § Models](../SKILL.md#models).
 
 ## Model
 
-Code and reviews require Neon. Verify `agy models` lists `gemini-4-neon-high` and pass it with `--model`. Its effort is part of the ID. If Neon is unavailable, tell the user and leave that pass incomplete or use another eligible provider. Other Gemini models are auxiliary only.
+Model, verification and fallback: [delegate § Models](../SKILL.md#models); pass the Neon ID with `--model`.
 
 ## Dispatch
 

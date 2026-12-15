@@ -9,7 +9,7 @@ allowed-tools: Read, Grep, Glob, Write, Edit, Bash(git log *), Bash(git diff *),
 
 ## Modes
 
-- **Basic** (default, including an unspecified “review”): one independent tier-S reviewer (Claude, Codex Astra, or agy Neon `high`), subject to the two-provider gate below. Verify requirements and all execution paths through the changed code, regardless of diff size.
+- **Basic** (default, including an unspecified “review”): one independent tier-S reviewer (provider and model per [delegate § Models](../delegate/SKILL.md#models)), subject to the two-provider gate below. Verify requirements and all execution paths through the changed code, regardless of diff size.
 - **Full** (explicit “full review” or “grumpy review”): independent security, global-optimum/reuse, and adversarial passes on the same coverage baseline. Never downgrade a full review because the diff is small.
 - **Validate** (“validate findings”, `validate <report.json>`): skip §1–§4; run the opt-in AI validation pass of §5 on an existing consolidated report.
 
@@ -17,7 +17,7 @@ Arguments: `[basic|full|validate] [scope|report.json]` — scope e.g. "feat/zk b
 
 Reuse complete independent reviews, or share in-flight ones, only for identical repository, base/head SHAs, scope, mode, requirements/prior decisions and local content. Incremental review needs explicit opt-in, a complete baseline and coverage of changed paths/interactions. It may supplement a required whole-PR review.
 
-All substantive review passes, including inline and validation passes, use eligible models from [delegate § Token Economy](../delegate/SKILL.md#token-economy). Auxiliary outputs do not satisfy a review pass.
+All substantive review passes, including inline and validation passes, use eligible models from [delegate § Models](../delegate/SKILL.md#models). Auxiliary outputs do not satisfy a review pass.
 
 ### Two-provider gate
 

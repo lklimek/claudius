@@ -39,7 +39,7 @@ AGENT_ROLES = {
     "technical-writer-trillian": "technical-writing",
     "ux-designer-diziet": "product-design",
 }
-# `delegate` § Token Economy: (model, effort) fallbacks per identity.
+# `delegate` § Models: (model, effort) fallbacks per identity.
 AGENT_FALLBACKS = {
     "architect-nagatha": ("opus", "high"),
     "claudius": ("opus", "high"),
@@ -208,10 +208,12 @@ def test_review_dependency_runs_forked_in_foreground() -> None:
 
 
 def test_delegate_fallback_map_matches_frontmatter() -> None:
-    """`delegate` restates the fallback map for dispatchers; keep it pinned."""
-    text = (SKILLS_DIR / "delegate" / "SKILL.md").read_text(encoding="utf-8")
+    """`delegate` § Models states the fallback map for dispatchers; keep it pinned."""
+    text = (SKILLS_DIR / "delegate" / "references" / "models.md").read_text(
+        encoding="utf-8"
+    )
     m = re.search(r"Identity fallbacks: ([^\n]+?)\.(?:\s|$)", text)
-    assert m, "delegate lost its identity fallback sentence"
+    assert m, "models.md lost its identity fallback sentence"
     stated: dict[tuple[str, str], set[str]] = {}
     for part in m.group(1).split(";"):
         g = re.fullmatch(r"\s*`(\w+)` `(\w+)` for (.+)", part)
