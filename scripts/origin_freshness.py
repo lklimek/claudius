@@ -268,7 +268,7 @@ def format_context(report: dict) -> str:
         "",
         "Before planning: read the commits above that touch the files this task will "
         f"touch (`git log -p HEAD..{sections[0]['ref']} -- <path>`) — the count alone is "
-        "not actionable. Rebase, or fold the overlap into the plan.",
+        "not actionable. Fold the overlap into the plan; rebase only a branch outside a stack.",
     ]
     return "\n".join(lines)
 

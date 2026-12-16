@@ -2,8 +2,8 @@
 """Run the mechanical pre-push gates, push the current branch, verify the result.
 
 Usage: gated_push.py [-C PATH] [--remote R] [--pr N | --base BRANCH]
-                     [--expect-head SHA] [--lease SHA] [--gate-bot LOGIN]
-                     [--dry-run]
+                     [--expect-head SHA] [--lease SHA] [--stacked]
+                     [--gate-bot LOGIN] [--dry-run]
 
 Gates, in order: no operation in progress (incl. a cherry-pick/revert sequence
 or bisect); branch checked out; --remote has exactly one push URL (after
@@ -14,7 +14,8 @@ branch and its head repository is the GitHub repository of --remote's
 configured push URL; clean worktree including untracked files; HEAD equals
 --expect-head (the reviewed head SHA, resolved as an object ID, never a ref);
 the base (PR base from the PR's target repository, else --base, else that
-default branch) is fetched and is an ancestor of HEAD; the live tip at the push
+default branch) is fetched and is an ancestor of HEAD (--stacked, a stacked
+layer's own change: no such gate, and no --lease); the live tip at the push
 URL is known and either equals HEAD (nothing to push), is an ancestor
 (fast-forward) or equals --lease (forced with ``--force-with-lease``, never
 plain ``--force``); with --gate-bot or GATE_BOT (requires --pr),
@@ -275,17 +276,19 @@ def check(args: argparse.Namespace, gh: Runner, gate: Runner) -> tuple[list, dic
         source, tracking, refspec = info["repo"], "FETCH_HEAD", f"refs/heads/{base}"
         same_repo = info["repo"].lower() == info["head_repo"].lower()
         fetch_from = url if same_repo else f"https://github.com/{source}"
-    try:
-        git(cwd, "fetch", "--quiet", fetch_from, refspec, timeout=args.timeout)
-    except GitError as exc:
-        raise Stop(EXIT_REFUSED, f"fetch {source}/{base} failed: {exc}") from None
-    base_sha = git(cwd, "rev-parse", tracking)
-    if try_git(cwd, "merge-base", "--is-ancestor", base_sha, head) is None:
-        raise Stop(
-            EXIT_REFUSED,
-            f"fetched {source}/{base} {base_sha[:12]} is not an ancestor of HEAD: "
-            "integrate the base (merge-base skill)",
-        )
+    base_sha = ""
+    if not args.stacked:  # a stacked layer's own change keeps its current parent
+        try:
+            git(cwd, "fetch", "--quiet", fetch_from, refspec, timeout=args.timeout)
+        except GitError as exc:
+            raise Stop(EXIT_REFUSED, f"fetch {source}/{base} failed: {exc}") from None
+        base_sha = git(cwd, "rev-parse", tracking)
+        if try_git(cwd, "merge-base", "--is-ancestor", base_sha, head) is None:
+            raise Stop(
+                EXIT_REFUSED,
+                f"fetched {source}/{base} {base_sha[:12]} is not an ancestor of HEAD: "
+                "integrate the base (merge-base skill)",
+            )
     ref = f"refs/heads/{branch}"
     tip = live_tip(cwd, url, ref, args.timeout)
     lease = ""
@@ -312,7 +315,11 @@ def check(args: argparse.Namespace, gh: Runner, gate: Runner) -> tuple[list, dic
         raise Stop(
             EXIT_REFUSED,
             f"remote tip {tip[:12]} is not an ancestor of HEAD: non-fast-forward; "
-            "force only with --lease <checked remote SHA> after approval",
+            + (
+                "fetch and reconcile the remote layer tip"
+                if args.stacked
+                else "force only with --lease <checked remote SHA> after approval"
+            ),
         )
     if args.gate_bot:
         gate_args = ["--gate-bot", args.gate_bot, "--repo", info["repo"], str(args.pr)]
@@ -337,6 +344,11 @@ def parse_args(argv: list) -> argparse.Namespace:
     p.add_argument("--expect-head", help="reviewed head SHA HEAD must equal")
     p.add_argument("--lease", help="checked remote SHA: force with lease")
     p.add_argument(
+        "--stacked",
+        action="store_true",
+        help="stacked layer's own change: no base-ancestor gate, fast-forward only",
+    )
+    p.add_argument(
         "--gate-bot",
         default=os.environ.get("GATE_BOT"),
         help="run pr_watch.py gate for this bot (env GATE_BOT); needs --pr",
@@ -346,6 +358,8 @@ def parse_args(argv: list) -> argparse.Namespace:
     args = p.parse_args(argv)
     if args.pr is None and args.gate_bot:
         p.error("--gate-bot (or GATE_BOT) needs --pr: the bot gate is never skipped")
+    if args.stacked and args.lease:
+        p.error("--stacked pushes a fast-forward only: a rewrite needs the base gate")
     return args
 
 
@@ -362,8 +376,13 @@ def main(
         return code
     head, tip = facts["head"], facts["tip"]
     print(
-        f"{facts['branch']} {head[:12]}: base {facts['base']} {facts['base_sha'][:12]} "
-        f"ancestor, remote {tip[:12] or '(absent)'}, clean"
+        f"{facts['branch']} {head[:12]}: "
+        + (
+            f"base {facts['base']} {facts['base_sha'][:12]} ancestor"
+            if facts["base_sha"]
+            else "stacked, parent not required"
+        )
+        + f", remote {tip[:12] or '(absent)'}, clean"
     )
     if "gate" in facts:
         print(f"gate: idle ({facts['gate']})")
