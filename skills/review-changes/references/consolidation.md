@@ -74,7 +74,7 @@ Then Write the run record `<REPORT_DIR>/review-run.json` from the values noted i
 
 After each finalize, archive per `report-format` § File Output.
 
-When presenting results, filter the consolidated findings for `merge_class == "out_of_scope_follow_up"` and name that list to the user, each with a proposed disposition — separate PR, issue, or drop (`claudius:severity` § 5). An unmentioned deferral is an invisible one.
+When presenting results, filter the consolidated findings for `merge_class == "out_of_scope_follow_up"` and name that list to the user, each with a proposed disposition — separate PR, issue, or drop (`claudius:severity` § 5). An unmentioned deferral is an invisible one. Every `non_blocking` finding not fixed likewise needs its recorded disposition per `pr-fleet` § Internal review.
 
 ## Stop reviewer processes
 
