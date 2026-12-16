@@ -33,7 +33,7 @@ Before every push carrying production code, including internal and CI fixes, run
 
 ## Fix pushes
 
-Fix every valid in-scope finding locally, `blocking` or not (§ Internal review). Include approved external fixes and finish review before the round's single push. A `non_blocking` finding alone never triggers a push.
+Fix every valid in-scope finding locally, `blocking` or not (§ Internal review). Include approved external fixes and finish review before the round's single push. A `non_blocking` finding alone never triggers a push, except an introduced MEDIUM+ defect.
 
 ## Round close
 

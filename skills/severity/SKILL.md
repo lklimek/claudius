@@ -189,11 +189,11 @@ In finding JSON, `severity` is the integer, not the label.
 
 **PR scope is narrow**: the PR's intent, defects its diff introduces, worsens, newly exposes, or relies on, and its own tests and docs. Anything else is out of scope regardless of severity or proximity, and review fixes never widen the PR beyond it.
 
-**Proportionate to the PR's problem**: what a PR must fix scales with how important the problem it solves is (`references/merge-classification.md` § Rating the PR's problem); a minor PR is one whose problem bands LOW. Below the gates, a finding whose fix outweighs a minor PR's own value — a pre-existing defect the diff worsens or exposes, or a LOW the diff introduces — is deferred; MEDIUM+ defects the diff introduces are always fixed.
+**Proportionate to the PR's problem**: what a PR must fix scales with how important the problem it solves is (`references/merge-classification.md` § Rating the PR's problem); a minor PR is one whose problem bands LOW. Below the gates, a finding whose fix outweighs a minor PR's own value — a pre-existing defect the diff worsens or exposes, or a LOW the diff introduces — is deferred (recorded as `not fixed` with the reason, `pr-fleet` § Internal review); MEDIUM+ defects the diff introduces are always fixed.
 
 **Other `non_blocking` findings** (all but MEDIUM+ defects the diff introduces): valid in-scope ones are fixed before the push (`pr-fleet` § Internal review); they never justify a push or a review round on their own. One not fixed gets a recorded disposition there.
 
 **Before assigning any `merge_class`, read `references/merge-classification.md`** — establishing PR intent, the ordered decision tree, pre-existing findings, and the external-reviewer field map. Two rules bind even at a glance:
 
 - 🔴 A pre-existing finding tripping G-FUNDS, G-SECRET, G-CRYPTO, or G-DATA is never silently deferred — surface it to the human explicitly.
-- 🔴 `out_of_scope_follow_up` means "not in this PR": never fixed here, never filed automatically, always listed by name with a proposed disposition (separate PR, issue, or drop) for the user to decide.
+- 🔴 `out_of_scope_follow_up` means "not in this PR": never fixed here, never filed automatically, always listed by name with a proposed disposition (separate PR, issue, or drop) for the user to decide; LOW ones get the coordinator's disposition without a separate user decision (`pr-fleet` § Internal review).
