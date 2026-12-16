@@ -26,7 +26,7 @@ Before sizing or dispatching workers, apply [git-and-github](../git-and-github/S
 
 ## Token Economy
 
-1. **Spawn discipline**: inline small/sequential work in the warm parent context when the coordinator's model meets the task's level (Pre-Delegation Checklist 1). Spawn ONLY for genuinely parallel independent work, large scope (~20k+ output tokens, many files), required context isolation, or a task above the coordinator's own level.
+1. **Spawn discipline**: inline small/sequential work in the warm parent context when the coordinator's model meets the task's level (Pre-Delegation Checklist 1). Spawn ONLY for genuinely parallel independent work, large scope (~20k+ output tokens, many files), required context isolation, or work Pre-Delegation Checklist 1 sends to a worker.
 2. **Provider and model**: per [§ Models](#models). Read dependency source even after a passing scan.
 3. **Read discipline**: Grep/Glob first, Read with offset/limit. Delegate unavoidably large fetches for concise extraction (`git-and-github` § Context Management).
 4. **Coordinator context**: the inline-vs-spawn axis is bounded-vs-bulk, not small-vs-large. Inline only BOUNDED work; anything pulling in bulk or unbounded data (large files, logs, wide searches) goes to a disposable subagent so those bytes never enter the coordinator's context. For long sessions, record completed work (§ Tracking) and rely on compaction rather than carrying full history.
