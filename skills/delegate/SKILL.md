@@ -13,7 +13,7 @@ Resolve relative links from the loaded skill file. If the host does not substitu
 
 Before sizing or dispatching workers, apply [git-and-github](../git-and-github/SKILL.md) § PR Scope and Size to the plan. Identify one problem and estimated code-line count per proposed PR; split oversized or unrelated work into smaller PRs before implementation. Worker batching or file-scope splitting does not replace PR decomposition.
 
-1. **Total scope size** — sum the estimated diff (excluding comments) across the whole batch, not per item. Under ~300 lines total (soft): do it in the coordinator, or reuse a worker already live in scope through native messaging. Required independent reviews are exempt from this size threshold.
+1. **Total scope size** — sum the estimated diff (excluding comments) across the whole batch, not per item. Under ~300 lines total (soft): do it in the coordinator only when its own model meets the task's level (§ Models), or reuse a worker already live in scope through native messaging. A MID-level coordinator (Sonnet, Codex Sol) dispatches TOP-level work and code implementation to a worker, the model resolved at dispatch time, never inherited from its own session. Required independent reviews are exempt from this size threshold.
 2. **Genuine parallelism** — a real wall-clock or file-independence need, or would sequential merely take "a bit longer"? No real need → one agent, sequential. Tightly coupled cross-file work → one agent, never a parallel split.
 3. **Reuse** — an agent already live in the same file/domain scope? → `SendMessage` it (`grand-admiral` § Agent Reuse).
 4. **Model level and context** — pick the level and set model and effort explicitly on every dispatch (§ Models); identity frontmatter is only a fallback. Prepare the context packet before a MID or TOP dispatch (§ Context Preparation).
@@ -26,7 +26,7 @@ Before sizing or dispatching workers, apply [git-and-github](../git-and-github/S
 
 ## Token Economy
 
-1. **Spawn discipline**: inline small/sequential work in the warm parent context. Spawn ONLY for genuinely parallel independent work, large scope (~20k+ output tokens, many files), or required context isolation.
+1. **Spawn discipline**: inline small/sequential work in the warm parent context when the coordinator's model meets the task's level (Pre-Delegation Checklist 1). Spawn ONLY for genuinely parallel independent work, large scope (~20k+ output tokens, many files), required context isolation, or work Pre-Delegation Checklist 1 sends to a worker.
 2. **Provider and model**: per [§ Models](#models). Read dependency source even after a passing scan.
 3. **Read discipline**: Grep/Glob first, Read with offset/limit. Delegate unavoidably large fetches for concise extraction (`git-and-github` § Context Management).
 4. **Coordinator context**: the inline-vs-spawn axis is bounded-vs-bulk, not small-vs-large. Inline only BOUNDED work; anything pulling in bulk or unbounded data (large files, logs, wide searches) goes to a disposable subagent so those bytes never enter the coordinator's context. For long sessions, record completed work (§ Tracking) and rely on compaction rather than carrying full history.

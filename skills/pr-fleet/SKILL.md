@@ -24,15 +24,16 @@ Done = only maintainer actions remain: required local and external reviews compl
 
 ## Internal review
 
-Before every push carrying production code, including internal and CI fixes, run independent `review-changes` basic on the **whole PR** (`<base>...<local-head>`) for any reviewer model. Fix required findings and clear the resulting whole diff before pushing. Apply the same scope when marking ready or taking over a PR. For a new PR or an existing empty PR's first changes, use `git-and-github` § Creating a PR.
+Before every push carrying production code, including internal and CI fixes, run independent `review-changes` basic on the **whole PR** (`<base>...<local-head>`) for any reviewer model. Fix every valid in-scope finding, blocking or not (aim: a clean bot verdict; only a `severity` § 5 proportionate deferral may stay, with its disposition), and clear the resulting whole diff before pushing. Apply the same scope when marking ready or taking over a PR. For a new PR or an existing empty PR's first changes, use `git-and-github` § Creating a PR.
 
+- **Dispositions**: every finding gets a recorded disposition with the review: `fixed <sha>`, `invalid` (evidence), `out of scope` (link), or `not fixed` (reason, e.g. a proportionate deferral per `severity` § 5); none is silently dropped. Dismissing a MEDIUM+ finding as invalid needs a check by a provider other than the one that raised it. LOW findings are never escalated to the user as separate decisions.
 - One PR per review. Select reviewers independent of the author through `review-changes` and `delegate`. Apply the `review-changes` § Two-provider gate before declaring an affected PR merge-ready.
 - Pass the maintainer's earlier per-ID decisions on the PR as the review's prior decisions (`review-changes` § 1).
 - A coordinator audit never replaces this review. Tests-only, docs-only, empty and tree-identical merge pushes skip the fleet review unless another gate requires it. Reuse completed coverage only under `review-changes` § Modes.
 
 ## Fix pushes
 
-Fix `blocking` findings and introduced MEDIUM+ defects locally (`severity` § 5). Include approved external fixes and finish review before the round's single push. Other fixes ride the next required push.
+Fix every valid in-scope finding locally, `blocking` or not (§ Internal review). Include approved external fixes and finish review before the round's single push. A `non_blocking` finding alone never triggers a push, except an introduced MEDIUM+ defect.
 
 ## Round close
 
