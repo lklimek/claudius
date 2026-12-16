@@ -4,7 +4,7 @@ A stack is a linear chain of PRs in one repository: the bottom PR targets the ba
 
 ## Detect the kind
 
-`gh api graphql -f query='{ repository(owner:"<o>",name:"<r>"){ pullRequest(number:<n>){ baseRefName stack { number size baseRefName } } } }'` — non-null `stack` → **native**; null with `baseRefName` ≠ the default branch → **manual**. Locally, `gh stack view --json` (exit 2 = branch not in a local stack). For a published PR, an absent local stack or a failed GitHub lookup does not prove it is manual. Verify membership before merging into the branch.
+`gh api graphql -f query='{ repository(owner:"<o>",name:"<r>"){ pullRequest(number:<n>){ baseRefName stack { number size baseRefName } } } }'` — non-null `stack` → **native**; null with `baseRefName` ≠ the default branch → **manual**; a manual stack's bottom PR targets the default branch and counts as a layer when another open PR targets its head branch. Locally, `gh stack view --json` (exit 2 = branch not in a local stack). For a published PR, an absent local stack or a failed GitHub lookup does not prove it is manual. Verify membership before merging into the branch.
 
 ## Choosing
 

@@ -203,6 +203,23 @@ def test_stacked_push_does_not_need_the_moved_parent(repo: dict, capsys) -> None
     assert remote(repo) == head(repo)
 
 
+def test_stacked_push_skips_the_base_fetch(repo: dict, capsys) -> None:
+    code, out = run(capsys, repo, "--base", "no-such-branch")
+    assert code == gp.EXIT_REFUSED and "fetch" in out
+    code, out = run(capsys, repo, "--base", "no-such-branch", "--stacked")
+    assert code == 0 and remote(repo) == head(repo)
+
+
+def test_stacked_push_refuses_a_diverged_remote_tip(repo: dict, capsys) -> None:
+    work = repo["work"]
+    tip = remote(repo)
+    git(work, "reset", "-q", "--hard", "HEAD~2")
+    commit(work, "r.txt", "r\n", "rewritten")
+    code, out = run(capsys, repo, "--stacked")
+    assert code == gp.EXIT_REFUSED and "non-fast-forward" in out
+    assert "--lease" not in out and remote(repo) == tip
+
+
 def test_stacked_push_never_forces(repo: dict, capsys) -> None:
     with pytest.raises(SystemExit):
         run(capsys, repo, "--stacked", "--lease", head(repo))

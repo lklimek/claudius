@@ -315,7 +315,11 @@ def check(args: argparse.Namespace, gh: Runner, gate: Runner) -> tuple[list, dic
         raise Stop(
             EXIT_REFUSED,
             f"remote tip {tip[:12]} is not an ancestor of HEAD: non-fast-forward; "
-            "force only with --lease <checked remote SHA> after approval",
+            + (
+                "fetch and reconcile the remote layer tip"
+                if args.stacked
+                else "force only with --lease <checked remote SHA> after approval"
+            ),
         )
     if args.gate_bot:
         gate_args = ["--gate-bot", args.gate_bot, "--repo", info["repo"], str(args.pr)]
