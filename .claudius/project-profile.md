@@ -2,15 +2,15 @@ Reviewers: rate harm against Critical assets; a precondition outside Threat mode
 
 # Project profile — lklimek/claudius
 
-Read by AI reviewers and raters (`severity` skill, `skills/severity/references/system-rating.md` § Project profile). Every claim below is a maintainer decision of 2026-12-17; nothing is measured. Paths are relative to the repo root. Change this file only through a reviewed PR.
+Read by AI reviewers and raters (`severity` skill, `skills/severity/references/system-rating.md` § Project profile). Every claim below is a maintainer decision of 2026-12-17; nothing is measured. Paths are relative to the repo root.
 
 **Project type:** tooling/CLI
 - `skills/**`, `agents/**`, `hooks/**`, `scripts/**`, `schemas/**`, `.claude-plugin/**`, `settings*.json` → development and agent tooling for Claude Code and Codex (skills, agent identities, hooks, Python and shell helpers). Run by one developer on their own machine. Not a service, not an end-user product. Source: maintainer decision 2026-12-17.
-- `tests/**` → the type of the code they test. A test that does not check what it claims gets fixed. Source: maintainer decision 2026-12-17.
+- `tests/**` → the type of the code they test. Source: maintainer decision 2026-12-17.
 - `.github/**` → CI tooling for this repo. Source: maintainer decision 2026-12-17.
-- `README.md`, `SETUP.md`, `CHANGELOG.md`, `references/**` → documentation: content errors matter, tool edge cases do not.
+- `README.md`, `SETUP.md`, `CHANGELOG.md`, `references/**` → documentation. Source: maintainer decision 2026-12-17.
 
-**System & scale:** one developer, one machine, one or a few concurrent agent sessions; no shared server. Source: maintainer decision 2026-12-17.
+**System & scale:** one developer's own machine; no shared server. Source: maintainer decision 2026-12-17.
 
 **Threat model** (source: maintainer decision 2026-12-17):
 - In: accidents (wrong repository or account, destructive command, wrong target of a push or delete).
@@ -27,9 +27,8 @@ Read by AI reviewers and raters (`severity` skill, `skills/severity/references/s
 4. Convenience.
 
 **Accepted risks** (source: maintainer decision 2026-12-17; each applies to the whole repository):
-- AR1 Hardening against a hostile process of the same OS user: ownership tokens, TOCTOU and PID-reuse defences, signal-timing and pipe-game hardening.
-- AR2 Other local users and physical access.
-- AR3 A hostile but legitimate external service beyond failing loudly, e.g. adversarial HTTP framing.
+- AR1 Hardening against a hostile process of the same OS user. Reason: outside the maintainer's threat model.
+- AR2 Other local users and physical access. Reason: outside the maintainer's threat model.
+- AR3 A hostile but legitimate external service (for example the faucet or the GitHub API) beyond failing loudly. Reason: outside the maintainer's threat model.
 
-**Anchors:**
-- Declined: ownership-token, process-group, TOCTOU and custom-Xauthority hardening of a headless GUI session helper against a hostile same-user process (maintainer decision 2026-12-17: slim, accident-scope only).
+**Anchors:** none recorded yet.
