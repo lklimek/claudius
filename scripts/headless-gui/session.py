@@ -76,7 +76,18 @@ def parse_size(size: str) -> str:
 def parse_env_pairs(items: list[str]) -> dict[str, str]:
     if any(not re.match(r"[A-Za-z_]\w*=", i) for i in items):
         raise SessionError("bad --env: use KEY=VALUE")
-    return dict(i.split("=", 1) for i in items)
+    pairs = dict(i.split("=", 1) for i in items)
+    if any(is_desktop_var(k) for k in pairs):
+        raise SessionError("--env cannot set display, bus or desktop variables")
+    return pairs
+
+
+def dbus_address(path: Path) -> str:
+    """unix:path= address with every byte outside the D-Bus 'optionally escaped' set %-encoded."""
+    safe = set(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_/.\\")
+    return "unix:path=" + "".join(
+        chr(b) if b in safe else f"%{b:02x}" for b in os.fsencode(path)
+    )
 
 
 def start_time(pid: int) -> str | None:
@@ -123,22 +134,27 @@ def base_dir() -> Path:
     base = Path(
         os.environ.get(STATE_ENV)
         or Path(tempfile.gettempdir()) / f"headless-gui-{os.getuid()}"
-    )
+    ).resolve()
+    if base == Path(os.environ.get("XDG_RUNTIME_DIR", "/nonexistent")).resolve():
+        raise SessionError("the state directory must not be the desktop's runtime dir")
     base.mkdir(mode=0o700, parents=True, exist_ok=True)
     return base
 
 
 def sdir(name: str) -> Path:
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", name):
-        raise SessionError(f"bad session name {name!r}: 1-32 of A-Z a-z 0-9 _ -")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}", name):
+        raise SessionError(f"bad session name {name!r}: 1-32 of A-Z a-z 0-9 . _ -")
     return base_dir() / name
 
 
 def load(name: str) -> dict | None:
+    """The session record of that name, or None when the directory holds none of ours."""
     try:
-        return json.loads((sdir(name) / "session.json").read_text())
-    except (OSError, ValueError):
+        st = json.loads((sdir(name) / "session.json").read_text())
+    except (OSError, ValueError, SessionError):
         return None
+    ok = isinstance(st, dict) and st.get("name") == name
+    return st if ok and isinstance(st.get("procs"), dict) else None
 
 
 def save(st: dict) -> None:
@@ -155,6 +171,7 @@ def resolve(name: str | None, live_only: bool = True) -> dict:
     """The named session, else $HEADLESS_GUI_SESSION, else the only existing one."""
     name = name or os.environ.get(SESSION_ENV)
     if name:
+        sdir(name)  # validates the name
         found = [load(name)]
     else:
         found = [load(p.name) for p in sorted(base_dir().glob("*/"))]
@@ -269,7 +286,7 @@ def build(st: dict, size: str) -> None:
         wait_until(lambda: select.select([pipe], [], [], 0.1)[0], 15, "Xvfb", xvfb)
         st["display"] = env["DISPLAY"] = ":" + pipe.readline().strip()
     # dbus-daemon follows Xvfb: the a11y bus launcher it activates needs DISPLAY.
-    st["bus"] = env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={d}/bus"
+    st["bus"] = env["DBUS_SESSION_BUS_ADDRESS"] = dbus_address(d / "bus")
     dbus = spawn(
         st,
         "dbus",
@@ -292,15 +309,18 @@ def cmd_start(a) -> int:
     missing = missing_tools()
     if missing:
         raise SessionError(f"missing tools, install: sudo apt-get install {missing}")
+    st = {"name": a.name, "size": size, "procs": {}, "display": "", "bus": ""}
     try:
         d.mkdir(mode=0o700)
     except FileExistsError:
         old = load(a.name)
-        if is_live(old) or (old is None and time.time() - d.stat().st_mtime < 30):
+        if old is None:  # never delete a directory this tool did not create
+            raise SessionError(f"{d} exists and is not a session: remove it by hand")
+        if any(alive(e) for e in old["procs"].values()):
             raise SessionError(f"session {a.name!r} is running: pick another --name")
-        teardown(old or {"name": a.name, "procs": {}})  # leftovers of a dead session
+        teardown(old)  # leftovers of a dead session
         d.mkdir(mode=0o700)
-    st = {"name": a.name, "size": size, "procs": {}, "display": "", "bus": ""}
+    save(st)  # the record marks the directory as ours from the start
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
         build(st, size)
@@ -310,6 +330,13 @@ def cmd_start(a) -> int:
     print(f"started {a.name}: DISPLAY={st['display']} size={size} a11y={st['a11y']}")
     if not st["a11y"]:
         print("warning: accessibility bus not enabled (at-spi2-core?)", file=sys.stderr)
+    if re.search(
+        r"[^A-Za-z0-9/._-]", str(d)
+    ):  # at-spi puts the path unescaped in its address
+        print(
+            "warning: apps may not reach the a11y bus: plain state path advised",
+            file=sys.stderr,
+        )
     return 0
 
 
@@ -424,7 +451,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.fn(args)
-    except SessionError as e:
+    except (SessionError, OSError) as e:
         print(f"session.py: {e}", file=sys.stderr)
         return 1 if isinstance(e, NoSession) else 2
 

@@ -23,15 +23,27 @@ def apply_session_env(name: str | None) -> None:
     SCREEN[:] = [int(n) for n in st["size"].split("x")[:2]]
 
 
-def label_of(node) -> str:
-    """Accessible name, else the text content."""
+class ReadIncomplete(Exception):
+    """A node could not be read (it may have vanished mid-walk)."""
+
+
+def label_of(node, strict: bool = False) -> str:
+    """Accessible name, else the text content.
+
+    A node without a text interface has an empty label. Any other read failure
+    yields "", or raises ReadIncomplete when strict.
+    """
     try:
         name = (node.name or "").strip()
         if name:
             return name
         text = node.queryText()
         return text.getText(0, text.characterCount).strip()
-    except Exception:  # no text interface, or the node vanished
+    except NotImplementedError:
+        return ""
+    except Exception as e:
+        if strict:
+            raise ReadIncomplete(str(e)) from e
         return ""
 
 
@@ -51,14 +63,17 @@ def clip_for_children(pyatspi, node, clip):
     """Intersect clip (x0, y0, x1, y1) with the node's box when it bounds its children.
 
     Toolkits report elements cut off outside their window or scroll area as showing.
+    A bounding node whose box cannot be read leaves nothing clickable below it.
     """
     try:
         bounds = node.getRoleName() in CLIP_ROLES
     except Exception:
         return clip
-    geo = geometry(pyatspi, node) if bounds else None
-    if geo is None or geo[2] <= 0 or geo[3] <= 0:
+    if not bounds:
         return clip
+    geo = geometry(pyatspi, node)
+    if geo is None or geo[2] <= 0 or geo[3] <= 0:
+        return (0, 0, 0, 0)
     box = (geo[0], geo[1], geo[0] + geo[2], geo[1] + geo[3])
     if clip is None:
         return box

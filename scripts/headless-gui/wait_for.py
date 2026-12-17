@@ -55,7 +55,10 @@ def find_label(pyatspi, root, rx, click=False):
         node, clip = stack.pop()
         kids, kids_ok = common.children(node)
         complete = complete and kids_ok
-        label = common.label_of(node)
+        try:
+            label = common.label_of(node, strict=True)
+        except common.ReadIncomplete:
+            label, complete = "", False
         if label and rx.search(label):
             geo = common.geometry(pyatspi, node)
             center = (

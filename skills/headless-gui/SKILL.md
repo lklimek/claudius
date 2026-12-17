@@ -86,6 +86,8 @@ An app with a database can need up to a minute to exit. Close it the way a user 
 ## Limitations
 
 Protects against accidents and collisions with the user's desktop or other sessions, not against hostile processes of the same user.
-- `stop` ends only processes `session.py` recorded (pid and start time): a daemon that leaves its process group, or a process started from `env` exports, is not stopped.
+- `stop` ends only processes `session.py` recorded (pid and start time): a daemon that leaves its process group, an app that outlives the launcher it was started through, or a process started from `env` exports is not stopped.
+- A state directory path with characters outside `A-Za-z0-9/._-` (`HEADLESS_GUI_HOME`) works for the session bus but at-spi does not escape its own address: apps may not reach the accessibility bus.
+- `--env` cannot set display, bus or other desktop variables; `start` refuses a state directory it did not create.
 - The X display has no authorization cookie; it is not network-reachable (`-nolisten tcp`) but any local process of the user can connect.
 - `a11y_dump` and `wait_for` reads can block past `--timeout` while the app hangs.

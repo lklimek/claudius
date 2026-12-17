@@ -69,7 +69,7 @@ def test_app_env_points_at_the_session_and_ignores_the_callers_desktop(
     monkeypatch.setenv("DISPLAY", ":0")
     monkeypatch.setenv("SWAYSOCK", "/run/sway")
     monkeypatch.setenv("USER_THING", "x")
-    env = session.app_env(st, None, ["DISPLAY=:0", "OTHER=1"])
+    env = session.app_env(st, None, ["OTHER=1"])
     assert env["DISPLAY"] == ":7" and env["OTHER"] == "1" and env["USER_THING"] == "x"
     assert "SWAYSOCK" not in env
     assert env["GSETTINGS_BACKEND"] == "memory"
@@ -99,9 +99,20 @@ def test_parse_size_rejects(size):
 
 def test_parse_env_pairs():
     assert session.parse_env_pairs(["A=1", "B=x=y"]) == {"A": "1", "B": "x=y"}
-    for bad in ("A", "=1", "1A=2", "A B=1"):
+    for bad in ("A", "=1", "1A=2", "A B=1", "AT_SPI_BUS_ADDRESS=x", "SWAYSOCK=/s"):
         with pytest.raises(session.SessionError):
             session.parse_env_pairs([bad])
+
+
+def test_dbus_address_escapes_spaces_and_quotes():
+    addr = session.dbus_address(Path("/tmp/a b/it's/bus"))
+    assert addr == "unix:path=/tmp/a%20b/it%27s/bus"
+
+
+def test_state_dir_is_absolute(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(session.STATE_ENV, "rel/state")
+    assert session.base_dir() == (tmp_path / "rel" / "state").resolve()
 
 
 # ---------------------------------------------------------------- session choice
@@ -129,8 +140,40 @@ def test_dead_session_is_not_live_but_stop_can_find_it(state_dir):
     assert session.resolve("dead", live_only=False)["name"] == "dead"
 
 
+def test_start_never_deletes_a_directory_it_did_not_create(state_dir, monkeypatch):
+    """HEADLESS_GUI_HOME=$XDG_RUNTIME_DIR plus --name at-spi must not wipe the desktop's."""
+    monkeypatch.setattr(session, "missing_tools", lambda: "")
+    other = state_dir / "at-spi"
+    other.mkdir()
+    (other / "bus").write_text("desktop")
+    old = time.time() - 3600
+    os.utime(other, (old, old))
+    assert session.main(["start", "--name", "at-spi"]) == 2
+    assert (other / "bus").read_text() == "desktop"
+
+
+def test_state_dir_must_not_be_the_desktop_runtime_dir(state_dir, monkeypatch):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(state_dir))
+    assert session.main(["start", "--name", "x"]) == 2
+
+
+def test_filesystem_errors_exit_2_not_a_traceback(state_dir):
+    fake_session(state_dir, "a")
+    argv = [
+        "run",
+        "--session",
+        "a",
+        "--detach",
+        "--log",
+        "/nonexistent/x.log",
+        "--",
+        "true",
+    ]
+    assert session.main(argv) == 2
+
+
 def test_session_name_is_validated(state_dir):
-    for bad in ("../x", "a b", "", "x" * 33):
+    for bad in ("../x", "a b", "", "x" * 33, ".", "..", "a/b"):
         with pytest.raises(session.SessionError):
             session.sdir(bad)
 
@@ -242,6 +285,32 @@ def test_click_skips_matches_outside_the_screen_or_hidden():
     assert wait_for.find_label(PYATSPI, windowed, rx, click=True)[0] is None
     only_hidden = Node("app", kids=[Node("Next", showing=False)])
     assert wait_for.find_label(PYATSPI, only_hidden, rx, click=True)[0] is None
+
+
+def test_unreadable_label_makes_the_read_incomplete():
+    import re
+
+    class Unreadable(Node):
+        @property
+        def name(self):
+            raise RuntimeError("node vanished")
+
+        @name.setter
+        def name(self, _value):
+            pass
+
+    hit, complete = wait_for.find_label(PYATSPI, Unreadable("x"), re.compile("zzz"))
+    assert hit is None and not complete
+
+
+def test_click_skips_everything_below_a_frame_with_unreadable_bounds():
+    import re
+
+    frame = Node("win", "frame", box=(0, 0, 0, 0), kids=[Node("Next")])
+    hit = wait_for.find_label(
+        PYATSPI, Node("app", kids=[frame]), re.compile("Next"), True
+    )
+    assert hit[0] is None
 
 
 def test_gone_needs_a_completely_read_tree():
@@ -397,6 +466,7 @@ def processes_mentioning(text: str) -> list[str]:
 
 @needs_display_stack
 def test_session_lifecycle_start_status_run_stop(state_dir):
+    state_dir = state_dir / "sp ace's"  # the bus address must survive odd characters
     desktop = {
         "DISPLAY": ":777",
         "WAYLAND_DISPLAY": "wayland-0",
