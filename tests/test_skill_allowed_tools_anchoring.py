@@ -26,11 +26,12 @@ ANCHORED_SKILLS = (
     "pr-fleet",
     "triage-findings",
     "report-format",
+    "headless-gui",
 )
 ALL_SKILL_FILES = sorted((REPO_ROOT / "skills").glob("*/SKILL.md"))
 ROOT = "${CLAUDE_PLUGIN_ROOT}/scripts/"
 SCRIPT_INVOCATION = re.compile(
-    r"(?:python3 )?\$\{CLAUDE_(?:SKILL_DIR|PLUGIN_ROOT)\}[^\s`\"]*?scripts/[\w.-]+\.(?:py|sh)[^`\n]*"
+    r"(?:python3 )?\$\{CLAUDE_(?:SKILL_DIR|PLUGIN_ROOT)\}[^\s`\"]*?scripts/(?:[\w-]+/)?[\w.-]+\.(?:py|sh)[^`\n]*"
 )
 
 
@@ -59,16 +60,36 @@ def test_script_rules_are_anchored(skill: str) -> None:
             )
 
 
+def rule_matches(cmd: str, rule: str) -> bool:
+    """Claude Code semantics: a trailing ` *` matches the bare command or any arguments
+    after a word boundary (never a longer command name); other rules are globs."""
+    if rule.endswith(" *"):
+        prefix = rule[:-2]
+        return cmd == prefix or cmd.startswith(prefix + " ")
+    return fnmatchcase(cmd, rule)
+
+
+# Subcommands that run arbitrary commands: documented, never granted.
+UNGRANTED = {
+    "headless-gui": (
+        "python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/session.py run",
+    )
+}
+
+
 @pytest.mark.parametrize("skill", ANCHORED_SKILLS)
 def test_body_invocations_match_a_rule(skill: str) -> None:
     front, body = _split(REPO_ROOT / "skills" / skill / "SKILL.md")
     rules = _bash_rules(front)
     invocations = [m.group(0).strip() for m in SCRIPT_INVOCATION.finditer(body)]
+    ungranted = UNGRANTED.get(skill, ())
     for cmd in invocations:
+        if cmd.startswith(ungranted):
+            continue  # asserted separately: no rule may cover it
         assert "CLAUDE_SKILL_DIR" not in cmd, (
             f"{skill}: use {ROOT}, not SKILL_DIR/../..: {cmd!r}"
         )
-        assert any(fnmatchcase(cmd, r) for r in rules), (
+        assert any(rule_matches(cmd, r) for r in rules), (
             f"{skill}: no allowed-tools rule matches {cmd!r}"
         )
 
@@ -155,3 +176,27 @@ def test_no_skill_grants_code_exec_or_repo_config_loading(path: Path) -> None:
         if fnmatchcase(cmd, rule)
     ]
     assert not unsafe, f"{path.parent.name}: unsafe Bash grants {unsafe}"
+
+
+def test_headless_gui_never_pre_approves_arbitrary_command_execution() -> None:
+    """`session.py run` executes any command inside the session: ordinary approval only."""
+    front, body = _split(REPO_ROOT / "skills" / "headless-gui" / "SKILL.md")
+    rules = _bash_rules(front)
+    prefix = "python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/session.py"
+    for probe in (
+        f"{prefix} run -- sh -c 'rm -rf ~'",
+        f"{prefix} run --detach -- ./app",
+        f"{prefix} run",
+        f"{prefix} check --extra",  # `check` takes no arguments: exact rule
+        f"{prefix} stopx",
+    ):
+        assert not any(rule_matches(probe, r) for r in rules), probe
+    for sub in (
+        "check",
+        "start --name x",
+        "status --session x",
+        "env",
+        "stop --grace 5",
+    ):
+        assert any(rule_matches(f"{prefix} {sub}", r) for r in rules), sub
+    assert any("session.py run" in line for line in body.splitlines()), "documented"
