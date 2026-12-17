@@ -1,23 +1,31 @@
 #!/usr/bin/env python3
 """Wait for a GUI state instead of sleeping. Exit 0 reached, 1 timeout, 2 error.
 
-  wait_for.py --app NAME --label REGEX [--gone | --click]
-  wait_for.py --screen-change [--region X,Y,W,H]
-  wait_for.py --screen-stable SECS [--region X,Y,W,H]
+  wait_for.py --session NAME --app NAME --label REGEX [--gone [--allow-unseen] | --click | --invoke]
+              [--role ROLE] [--nth N] [--visible] [--limit N]
+  wait_for.py --session NAME --screen-change [--region X,Y,W,H]
+  wait_for.py --session NAME --screen-stable SECS [--region X,Y,W,H]
 
---label        wait until an accessible label/text matching REGEX (case-insensitive)
-               appears, or with --gone disappears (a fully read tree is needed to
-               confirm); --click then clicks the center of the first showing,
-               non-empty match inside the screen and its window
+--label        wait until a showing node whose accessible label/text matches REGEX
+               (case-insensitive) appears; --gone: until none is showing any more
+               (needs a fully read tree and a sighting first, else TIMEOUT "never
+               seen"; --allow-unseen drops the sighting)
+--click        click the center of the match (showing, non-empty, on the screen and
+               inside its window and scroll areas; others are skipped with a reason)
+--invoke       run its AT-SPI default action: no pointer, so it works under modals,
+               popups and occlusion
+--role, --nth  only nodes of that role; act on the N-th usable match (1-based, default 1)
+--visible      with the appear mode, require the node to be inside its window
+--limit N      matches listed in a timeout message (3)
 --screen-change  the screen (or region) differs from now
 --screen-stable  the screen (or region) stays unchanged for SECS
 --app NAME     AT-SPI application name substring (or env A11Y_APP)
---session NAME headless session (default: the only one); --timeout S (60);
+--session NAME headless session (or env HEADLESS_GUI_SESSION); --timeout S (60);
                --interval S (1.0)
 
-Prints the first match as `FOUND [role] 'label' center=(x,y) after T`. Animations
-keep --screen-* from settling: prefer --label. Needs python3-pyatspi; scrot for
---screen-*, xdotool for --click.
+Prints `FOUND [role] 'label' center=(x,y) match N of M after T` (M usable matches).
+Animations keep --screen-* from settling: prefer --label. Needs python3-pyatspi;
+scrot for --screen-*, xdotool for --click.
 """
 
 from __future__ import annotations
@@ -30,6 +38,8 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
+from typing import Any, NamedTuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import a11y_common as common  # noqa: E402
@@ -41,38 +51,62 @@ class WaitError(Exception):
     """Exit 2: the wait cannot be carried out."""
 
 
-def find_label(pyatspi, root, rx, click=False):
-    """Depth-first search under root for a label matching rx.
+class Match(NamedTuple):
+    role: str
+    label: str
+    center: tuple | None
+    reason: str | None  # None: usable; else why this match is skipped
+    node: Any
 
-    Returns (hit, complete): hit is (role, label, center|None) or None; complete is
-    False when some node could not be read, so absence is not confirmed. With
-    click, matches that are hidden, empty or outside the screen or their window
-    are skipped.
+
+def has_action(node) -> bool:
+    try:
+        return node.queryAction().nActions > 0
+    except Exception:
+        return False
+
+
+def find_matches(pyatspi, root, rx, how, role=None):
+    """Every node under root whose label matches rx (and role), in tree order.
+
+    how: "appear" needs the node showing; "click" also non-empty, on the screen and
+    inside its window and scroll areas; "invoke" showing with an action. Returns
+    (matches, complete): complete is False when some node could not be read, so
+    absence is not confirmed.
     """
-    complete = True
-    stack = [(root, None)]
-    while stack:
-        node, clip = stack.pop()
-        kids, kids_ok = common.children(node)
-        complete = complete and kids_ok
-        try:
-            label = common.label_of(node, strict=True)
-        except common.ReadIncomplete:
-            label, complete = "", False
-        if label and rx.search(label):
-            geo = common.geometry(pyatspi, node)
-            center = (
-                common.clickable(pyatspi, node, clip) if click else geo and geo[4:6]
-            )
-            if center or not click:
-                try:
-                    role = node.getRoleName()
-                except Exception:
-                    role = "?"
-                return (role, label, center), complete
-        kid_clip = common.clip_for_children(pyatspi, node, clip) if click else None
-        stack.extend((k, kid_clip) for k in reversed(kids))
-    return None, complete
+    walk, found = common.Walk(pyatspi, root), []
+    for node, _, clip in walk:
+        label = walk.label(node)
+        if not label or not rx.search(label) or (role and common.role_of(node) != role):
+            continue
+        center, why = common.locate(pyatspi, node, clip)
+        if why != "not showing" and how != "click":
+            why = None if how == "appear" or has_action(node) else "no action"
+        found.append(Match(common.role_of(node), label, center, why, node))
+    return found, walk.complete
+
+
+def invoke(node) -> str:
+    action = node.queryAction()
+    name = action.getName(0)
+    if not action.doAction(0):
+        raise WaitError(f"action {name!r} refused by the app")
+    return name
+
+
+def why_not(matches, usable, args) -> str:
+    if not matches:
+        return "no match"
+    if usable:
+        return f"only {usable} usable matches, --nth {args.nth}"
+    counts = ", ".join(
+        f"{n} {r}" for r, n in Counter(m.reason for m in matches).items()
+    )
+    shown = "; ".join(
+        f"[{m.role}] {m.label!r} {m.center} {m.reason}"
+        for m in matches[: args.limit or 3]
+    )
+    return f"{len(matches)} matches, none usable ({counts}): {shown}"
 
 
 def wait_label(pyatspi, args, click, now=time.monotonic, sleep=time.sleep, out=print):
@@ -80,24 +114,33 @@ def wait_label(pyatspi, args, click, now=time.monotonic, sleep=time.sleep, out=p
         rx = re.compile(args.label, re.I)
     except re.error as e:
         raise WaitError(f"bad --label regex: {e}") from e
+    how = (
+        "invoke" if args.invoke else "click" if args.click or args.visible else "appear"
+    )
     start = now()
     deadline = start + args.timeout
-    seen_app = ever_complete = False
+    seen_app = ever_complete = seen = False
+    matches, usable, nth = [], [], args.nth or 1
     while True:
         app = common.find_app(pyatspi, args.app)
         if app is not None:
             seen_app = True
-            hit, complete = find_label(pyatspi, app, rx, args.click)
+            matches, complete = find_matches(pyatspi, app, rx, how, args.role)
             ever_complete = ever_complete or complete
-            if args.gone and hit is None and complete:
+            usable = [m for m in matches if m.reason is None]
+            seen = seen or bool(usable)
+            if args.gone and not usable and complete and (seen or args.allow_unseen):
                 out(f"GONE {args.label!r} after {now() - start:.1f}s")
                 return 0
-            if hit is not None and not args.gone:
-                role, label, center = hit
+            if not args.gone and len(usable) >= nth:
+                pick, verb, extra = usable[nth - 1], "FOUND", ""
                 if args.click:
-                    click(*center)
+                    click(*pick.center)
+                elif args.invoke:
+                    verb, extra = "INVOKED", f" action={invoke(pick.node)!r}"
                 out(
-                    f"FOUND [{role}] {label!r} center={center} after {now() - start:.1f}s"
+                    f"{verb} [{pick.role}] {pick.label!r} center={pick.center}{extra} "
+                    f"match {nth} of {len(usable)} after {now() - start:.1f}s"
                 )
                 return 0
         elif seen_app:
@@ -111,8 +154,15 @@ def wait_label(pyatspi, args, click, now=time.monotonic, sleep=time.sleep, out=p
         )
     if not ever_complete:
         raise WaitError("the accessibility tree could not be read completely")
-    why = "still present" if args.gone else "not found (or none clickable)"
-    out(f"TIMEOUT {args.label!r} {why} after {now() - start:.1f}s")
+    if args.gone:
+        why = (
+            "still present (or the tree is not fully readable)"
+            if seen
+            else "never seen"
+        )
+    else:
+        why = why_not(matches, len(usable), args)
+    out(f"TIMEOUT {args.label!r}: {why} after {now() - start:.1f}s")
     return 1
 
 
@@ -172,27 +222,31 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--label")
     mode.add_argument("--screen-change", action="store_true")
     mode.add_argument("--screen-stable", type=float, metavar="SECS")
-    ap.add_argument("--gone", action="store_true")
-    ap.add_argument("--click", action="store_true")
+    for flag in ("gone", "click", "invoke", "allow-unseen"):
+        ap.add_argument(f"--{flag}", action="store_true")
     ap.add_argument("--app", default=os.environ.get("A11Y_APP"))
     ap.add_argument("--region", help="X,Y,W,H")
     ap.add_argument("--session")
     ap.add_argument("--timeout", type=float, default=60)
     ap.add_argument("--interval", type=float, default=1.0)
+    common.add_filters(ap)
     return ap
 
 
 def validate(args) -> None:
-    if (args.gone or args.click) and args.label is None:
-        raise WaitError("--gone/--click need --label")
-    if args.gone and args.click:
-        raise WaitError("--gone and --click are exclusive")
+    modes = [args.gone, args.click, args.invoke]
+    if any(modes) and args.label is None:
+        raise WaitError("--gone/--click/--invoke need --label")
+    if sum(modes) > 1:
+        raise WaitError("--gone, --click and --invoke are exclusive")
     if args.label is not None and not args.app:
         raise WaitError("--app or A11Y_APP required with --label")
     if args.region and not re.fullmatch(r"\d+,\d+,\d+,\d+", args.region):
         raise WaitError("--region must be X,Y,W,H")
     if args.interval <= 0 or args.timeout < 0:
         raise WaitError("--interval must be > 0 and --timeout >= 0")
+    if args.nth is not None and args.nth < 1:
+        raise WaitError("--nth is 1-based")
 
 
 def main(argv=None) -> int:

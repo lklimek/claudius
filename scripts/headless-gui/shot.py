@@ -1,0 +1,179 @@
+"""`session.py shot`: a screenshot with secrets painted over, written atomically.
+
+Masked: password entries, entries named like a secret (recovery phrase, seed,
+password, private key, ...), --mask-role ROLE nodes and --mask-label REGEX nodes,
+located through the accessibility tree. The unmasked capture lives only in a
+private temporary directory that is removed before the command returns; the
+destination appears only once masked (0600), never half-written. PNG handling is
+a small pure-Python decoder/painter (8-bit RGB/RGBA, as scrot writes), so no
+imaging library is required.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import struct
+import subprocess
+import tempfile
+import zlib
+from pathlib import Path
+
+import a11y_common as common
+
+PNG = b"\x89PNG\r\n\x1a\n"
+
+
+class ShotError(Exception):
+    """The screenshot could not be taken or masked: exit 2, no file written."""
+
+
+def paeth(a: int, b: int, c: int) -> int:
+    pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+    return a if pa <= pb and pa <= pc else b if pb <= pc else c
+
+
+def decode(data: bytes):
+    """(width, height, bytes per pixel, rows of bytearray) of an 8-bit RGB/RGBA PNG."""
+    if data[:8] != PNG:
+        raise ShotError("not a PNG")
+    pos, idat, hdr = 8, [], None
+    while pos + 8 <= len(data):
+        size, kind = struct.unpack(">I4s", data[pos : pos + 8])
+        body, pos = data[pos + 8 : pos + 8 + size], pos + 12 + size
+        if kind == b"IHDR":
+            hdr = struct.unpack(">IIBBBBB", body)
+        elif kind == b"IDAT":
+            idat.append(body)
+    if hdr is None or hdr[2:] not in ((8, 2, 0, 0, 0), (8, 6, 0, 0, 0)):
+        raise ShotError("unsupported PNG: need 8-bit RGB or RGBA, not interlaced")
+    (w, h), bpp = hdr[:2], 3 if hdr[3] == 2 else 4
+    try:
+        raw = zlib.decompress(b"".join(idat))
+    except zlib.error as e:
+        raise ShotError(f"corrupt PNG: {e}") from e
+    stride, rows, prev = w * bpp, [], bytearray(w * bpp)
+    for y in range(h):
+        start = y * (stride + 1)
+        kind, line = raw[start], bytearray(raw[start + 1 : start + 1 + stride])
+        if kind == 2:
+            line = bytearray((x + u) & 255 for x, u in zip(line, prev))
+        elif kind in (1, 3, 4):
+            for i in range(stride):
+                a, c = (line[i - bpp], prev[i - bpp]) if i >= bpp else (0, 0)
+                b = prev[i]
+                add = a if kind == 1 else (a + b) // 2 if kind == 3 else paeth(a, b, c)
+                line[i] = (line[i] + add) & 255
+        elif kind:
+            raise ShotError(f"corrupt PNG: filter {kind}")
+        rows.append(line)
+        prev = line
+    return w, h, bpp, rows
+
+
+def paint(data: bytes, rects) -> bytes:
+    """The PNG with each rectangle (x0, y0, x1, y1) filled black, clipped to the image."""
+    w, h, bpp, rows = decode(data)
+    black = b"\0\0\0" if bpp == 3 else b"\0\0\0\xff"
+    for x0, y0, x1, y1 in rects:
+        x0, x1, y0, y1 = max(x0, 0), min(x1, w), max(y0, 0), min(y1, h)
+        for y in range(y0, y1):
+            rows[y][x0 * bpp : x1 * bpp] = black * max(x1 - x0, 0)
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        crc = struct.pack(">I", zlib.crc32(kind + body))
+        return struct.pack(">I", len(body)) + kind + body + crc
+
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2 if bpp == 3 else 6, 0, 0, 0)
+    idat = zlib.compress(b"".join(b"\0" + bytes(r) for r in rows))
+    return PNG + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
+
+
+def grab(path: str) -> None:
+    try:
+        done = subprocess.run(["scrot", "-o", path], capture_output=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ShotError(f"scrot failed: {e}") from e
+    if done.returncode:
+        raise ShotError("scrot failed (is the display reachable?)")
+
+
+def secret_rects(pyatspi, roles, patterns):
+    """Rectangles of every showing node that is secret or asked for; refuses when the
+    tree cannot be read completely (a node missed could leave a secret visible)."""
+    rects = []
+    try:
+        apps, complete = common.children(pyatspi.Registry.getDesktop(0))
+    except Exception as e:
+        raise ShotError(
+            f"accessibility tree unreadable ({e}): retry, or --no-mask"
+        ) from e
+    for app in apps:
+        walk = common.Walk(pyatspi, app)
+        for node, _, _ in walk:
+            role, label = common.role_of(node), walk.label(node)
+            if not (
+                common.is_secret(role, label)
+                or role in roles
+                or any(p.search(label) for p in patterns)
+            ):
+                continue
+            if "SHOWING" not in common.state_names(pyatspi, node):
+                continue
+            geo = common.geometry(pyatspi, node)
+            if geo is None or geo[2] <= 0 or geo[3] <= 0:
+                raise ShotError(
+                    f"secret [{role}] {label!r} has no extents: cannot mask it"
+                )
+            rects.append((geo[0], geo[1], geo[0] + geo[2], geo[1] + geo[3]))
+        complete = complete and walk.complete
+    if not complete:
+        raise ShotError("accessibility tree not fully readable: retry, or --no-mask")
+    return rects
+
+
+def take(dest, find_rects, capture=grab) -> int:
+    """Capture, mask the rectangles find_rects() returns, save atomically; returns their count."""
+    dest = Path(dest)
+    if dest.exists() and dest.read_bytes()[:8] != PNG:
+        raise ShotError(f"{dest} exists and is not a PNG: not overwriting")
+    with tempfile.TemporaryDirectory(
+        prefix="shot-"
+    ) as d:  # 0700, removed on every path
+        raw = os.path.join(d, "raw.png")
+        capture(raw)
+        data, rects = Path(raw).read_bytes(), find_rects()
+        tmp = dest.with_name(f".{dest.name}.{os.getpid()}.tmp")
+        try:
+            with os.fdopen(
+                os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb"
+            ) as f:
+                f.write(paint(data, rects) if rects else data)
+            os.replace(tmp, dest)
+        finally:
+            tmp.unlink(missing_ok=True)
+    return len(rects)
+
+
+def run(st: dict, a) -> int:
+    common.bind(st)
+    pyatspi = patterns = None
+    if not a.no_mask:
+        try:
+            import pyatspi  # after bind: it aborts without DISPLAY
+
+            patterns = [re.compile(p, re.I) for p in a.mask_label]
+        except ImportError as e:
+            raise ShotError("python3-pyatspi missing (run: session.py check)") from e
+        except re.error as e:
+            raise ShotError(f"bad --mask-label regex: {e}") from e
+
+    def find():
+        return [] if a.no_mask else secret_rects(pyatspi, set(a.mask_role), patterns)
+
+    try:
+        masked = take(a.file, find)
+    except OSError as e:
+        raise ShotError(str(e)) from e
+    print(f"{a.file} masked={masked}")
+    return 0

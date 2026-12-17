@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """Private headless GUI session: own Xvfb + openbox + private D-Bus (own AT-SPI bus).
 
-  session.py check | start [--name N] [--size WxH[xD]] | env | status | stop [--grace S]
+  session.py check | start [--name N (default: default)] [--size WxH[xD]]
+  session.py env|status|stop [--grace S]|run ...|shot FILE|window PID|close PID --session NAME
   session.py run [--detach [--log F]] [--isolate HOME] [--env K=V]... -- CMD...
-  (env, status, stop, run take --session NAME; default: the only session)
+  session.py shot FILE [--mask-role R]... [--mask-label RE]... [--no-mask]
+  session.py window PID [--size WxH] | close PID [--timeout S]
 
-Exit: 0 ok, 1 no live session, 2 error. Guards against accidents, not hostile
+Every command but check/start needs --session NAME or HEADLESS_GUI_SESSION: a
+sole session is never implied (it may be another task's).
+Exit: 0 ok, 1 no live session, 2 error; `run`: the command's status (a signal N
+gives 128+N), 125 for run's own failures. Guards against accidents, not hostile
 processes: a free display number, private buses, no inherited desktop variables,
 and `stop` ends only processes recorded in the session's state (pid + start
 time): apps first (SIGTERM, grace, SIGKILL), then the infrastructure.
@@ -32,18 +37,21 @@ SESSION_ENV = "HEADLESS_GUI_SESSION"
 STATE_ENV = "HEADLESS_GUI_HOME"  # overrides the state directory
 DEFAULT_SIZE = "1280x800x24"
 DEFAULT_GRACE = 60.0
+OWN_FAILURE = 125  # `run` exit code for its own failures, never a command's status
 TOOLS = dict(  # binary -> apt package
     Xvfb="xvfb", openbox="openbox", gdbus="libglib2.0-bin", xdotool="xdotool",
     scrot="scrot", xclip="xclip", **{"dbus-daemon": "dbus-daemon"},
 )  # fmt: skip
-# Variables that would point a child at the caller's desktop, bus or compositor.
-DESKTOP_VARS = set(
-    """DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XAUTHORITY XDG_RUNTIME_DIR
-    XDG_ACTIVATION_TOKEN XDG_SEAT XDG_VTNR SESSION_MANAGER DESKTOP_STARTUP_ID
-    SWAYSOCK I3SOCK NIRI_SOCKET MIR_SOCKET BSPWM_SOCKET GSETTINGS_BACKEND
-    GDK_BACKEND QT_QPA_PLATFORM SDL_VIDEODRIVER WINIT_UNIX_BACKEND""".split()
+# Variables that would point a child at the caller's desktop, bus or compositor:
+# matched case-insensitively by exact name or prefix.
+DESKTOP_NAMES = set(
+    """DISPLAY XAUTHORITY XDG_RUNTIME_DIR SESSION_MANAGER DESKTOP_STARTUP_ID
+    GSETTINGS_BACKEND GDK_BACKEND SDL_VIDEODRIVER WINIT_UNIX_BACKEND""".split()
 )
-DESKTOP_PREFIXES = ("XDG_SESSION_", "DBUS_", "AT_SPI_", "HYPRLAND_", "KDE_")
+DESKTOP_PREFIXES = (
+    "WAYLAND", "WAYFIRE", "SWAY", "I3", "NIRI", "MIR_", "BSPWM", "HYPRLAND", "KDE_",
+    "XDG_SESSION", "XDG_ACTIVATION", "XDG_SEAT", "XDG_VTNR", "DBUS_", "AT_SPI", "QT_QPA",
+)  # fmt: skip
 
 
 class SessionError(Exception):
@@ -58,7 +66,15 @@ class NoSession(SessionError):
 
 
 def is_desktop_var(name: str) -> bool:
-    return name in DESKTOP_VARS or name.startswith(DESKTOP_PREFIXES)
+    name = name.upper()
+    return name in DESKTOP_NAMES or name.startswith(DESKTOP_PREFIXES)
+
+
+def check_final_env(env: dict, pinned: dict) -> None:
+    """Refuse a child environment that holds a desktop variable other than the session's own."""
+    bad = sorted(k for k, v in env.items() if is_desktop_var(k) and pinned.get(k) != v)
+    if bad:
+        raise SessionError(f"environment would reach the caller's desktop: {bad}")
 
 
 def clean_env() -> dict[str, str]:
@@ -168,20 +184,17 @@ def is_live(st: dict | None) -> bool:
 
 
 def resolve(name: str | None, live_only: bool = True) -> dict:
-    """The named session, else $HEADLESS_GUI_SESSION, else the only existing one."""
-    name = name or os.environ.get(SESSION_ENV)
-    if name:
-        sdir(name)  # validates the name
-        found = [load(name)]
-    else:
-        found = [load(p.name) for p in sorted(base_dir().glob("*/"))]
-    found = [s for s in found if s and (is_live(s) or not live_only)]
-    if not found:
-        raise NoSession(f"no live session {name or ''} (start one: session.py start)")
-    if len(found) > 1:
-        names = ", ".join(s["name"] for s in found)
-        raise SessionError(f"several sessions ({names}): pass --session NAME")
-    return found[0]
+    """The named session: NAME, else $HEADLESS_GUI_SESSION. Never "the only one"."""
+    name = os.environ.get(SESSION_ENV) if name is None else name
+    if name is None:
+        raise SessionError(
+            "no session named: pass --session NAME or set " + SESSION_ENV
+        )
+    sdir(name)  # validates the name; an empty one is an error
+    st = load(name)
+    if not st or (live_only and not is_live(st)):
+        raise NoSession(f"no live session {name!r} (start one: session.py start)")
+    return st
 
 
 def session_vars(st: dict) -> dict[str, str]:
@@ -204,11 +217,16 @@ def app_env(st: dict, isolate: str | None, extra: list[str]) -> dict[str, str]:
     """An app's environment: the caller's minus desktop variables, or minimal with --isolate."""
     env = clean_env()
     if isolate:
-        home = Path(isolate).resolve()
-        home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not os.path.isabs(isolate) or not os.path.isdir(isolate):
+            raise SessionError(
+                f"--isolate {isolate!r}: need an existing absolute directory"
+            )
         env = {k: os.environ[k] for k in ("PATH", "LANG") if k in os.environ}
-        env.update(HOME=str(home), BROWSER="/bin/true")
-    return {**env, **parse_env_pairs(extra), **session_vars(st)}
+        env.update(HOME=isolate, BROWSER="/bin/true")
+    pinned = session_vars(st)
+    env = {**env, **parse_env_pairs(extra), **pinned}
+    check_final_env(env, pinned)
+    return env
 
 
 def read_apps(name: str) -> list:
@@ -223,14 +241,22 @@ def read_apps(name: str) -> list:
 # ------------------------------------------------------------------ start
 
 
+def died(what: str, proc) -> SessionError:
+    """The failure of an exited infrastructure process, with the tail of its log
+    (teardown deletes the log, so it is read now)."""
+    try:
+        tail = proc.log.read_text(errors="replace").strip().splitlines()[-8:]
+    except OSError:
+        tail = []
+    return SessionError("\n".join([f"{what}: process exited", *tail]))
+
+
 def wait_until(check, timeout: float, what: str, proc=None):
     """Poll check() until truthy; fail when proc exits or timeout passes."""
     deadline = time.monotonic() + timeout
     while not (value := check()):
         if proc is not None and proc.poll() is not None:
-            raise SessionError(
-                f"{what}: process exited (see its log in the session dir)"
-            )
+            raise died(what, proc)
         if time.monotonic() > deadline:
             raise SessionError(f"{what}: not ready after {timeout:g}s")
         time.sleep(0.1)
@@ -239,9 +265,18 @@ def wait_until(check, timeout: float, what: str, proc=None):
 
 def spawn(st: dict, key: str, argv: list[str], env: dict, **kw):
     """Start an infrastructure process in its own session and record it."""
-    with (sdir(st["name"]) / f"{key}.log").open("ab") as log:
+    own = (
+        "DISPLAY",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "XDG_RUNTIME_DIR",
+        "GSETTINGS_BACKEND",
+    )
+    check_final_env(env, {k: env[k] for k in own if k in env})
+    path = sdir(st["name"]) / f"{key}.log"
+    with path.open("ab") as log:
         stdio = dict(stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         proc = subprocess.Popen(argv, env=env, start_new_session=True, **stdio, **kw)
+    proc.log = path
     st["procs"][key] = [proc.pid, start_time(proc.pid)]
     save(st)
     return proc
@@ -284,7 +319,9 @@ def build(st: dict, size: str) -> None:
     os.close(w)
     with os.fdopen(r) as pipe:
         wait_until(lambda: select.select([pipe], [], [], 0.1)[0], 15, "Xvfb", xvfb)
-        st["display"] = env["DISPLAY"] = ":" + pipe.readline().strip()
+        if not (number := pipe.readline().strip()):  # EOF: Xvfb exited before reporting
+            raise died("Xvfb", xvfb)
+        st["display"] = env["DISPLAY"] = ":" + number
     # dbus-daemon follows Xvfb: the a11y bus launcher it activates needs DISPLAY.
     st["bus"] = env["DBUS_SESSION_BUS_ADDRESS"] = dbus_address(d / "bus")
     dbus = spawn(
@@ -363,10 +400,10 @@ def cmd_check(_) -> int:
 
 
 def cmd_run(a) -> int:
-    st = resolve(a.session)
     cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
     if not cmd:
         raise SessionError("run: no command (usage: run [options] -- CMD...)")
+    st = resolve(a.session)
     env, out = app_env(st, a.isolate, a.env), None
     if a.detach:
         out = open(a.log or sdir(st["name"]) / f"app-{time.time_ns()}.log", "ab")
@@ -383,7 +420,8 @@ def cmd_run(a) -> int:
         print(f"pid={proc.pid} log={out.name}")
         return 0
     try:
-        return proc.wait()
+        code = proc.wait()
+        return 128 - code if code < 0 else code
     except KeyboardInterrupt:
         terminate([[proc.pid, start_time(proc.pid)]], 5)
         return 130
@@ -411,8 +449,91 @@ def cmd_status(a) -> int:
 def cmd_stop(a) -> int:
     st = resolve(a.session, live_only=False)  # also cleans up a half-dead session
     teardown(st, a.grace)
+    if not os.environ.get(STATE_ENV):
+        try:
+            base_dir().rmdir()  # the default state dir, once the last session is gone
+        except OSError:
+            pass
     print(f"stopped {st['name']}")
     return 0
+
+
+def xdotool(env: dict, *args: str):
+    try:
+        return subprocess.run(
+            ["xdotool", *args], env=env, capture_output=True, text=True, timeout=10
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise SessionError(f"xdotool {args[0]}: {e}") from e
+
+
+def find_window(env: dict, pid: int, timeout: float) -> str:
+    """The largest visible window of pid; waits for one, stops early when pid exits."""
+    ident, deadline = start_time(pid), time.monotonic() + timeout
+    if ident is None:
+        raise SessionError(f"pid {pid} is not running")
+    while True:
+        wins = xdotool(env, "search", "--onlyvisible", "--pid", str(pid)).stdout.split()
+        if wins:
+            sizes = {}
+            for w in wins:
+                g = xdotool(env, "getwindowgeometry", "--shell", w).stdout.split()
+                geo = dict(x.split("=", 1) for x in g if "=" in x)
+                sizes[w] = int(geo.get("WIDTH", 0)) * int(geo.get("HEIGHT", 0))
+            return max(sizes, key=sizes.get)
+        if not alive([pid, ident]):
+            raise SessionError(f"pid {pid} exited before showing a window")
+        if time.monotonic() > deadline:
+            raise SessionError(f"no window of pid {pid} after {timeout:g}s")
+        time.sleep(0.5)
+
+
+def cmd_window(a) -> int:
+    """Wait for the app's window, size and place it inside the screen, activate it."""
+    st = resolve(a.session)
+    env = clean_env() | session_vars(st)
+    if a.size and not re.fullmatch(r"\d+x\d+", a.size):
+        raise SessionError(f"bad --size {a.size!r}: use WxH")
+    w, h = (
+        a.size.split("x")
+        if a.size
+        else (int(n) - 20 for n in st["size"].split("x")[:2])
+    )
+    win = find_window(env, a.pid, a.timeout)
+    xdotool(env, "windowsize", win, str(w), str(h), "windowmove", win, "10", "0")
+    xdotool(env, "windowactivate", "--sync", win)
+    print(f"window={win} size={w}x{h}")
+    return 0
+
+
+def cmd_close(a) -> int:
+    """Close the app's window like a user (Alt+F4), wait for the process; never kills."""
+    env, ident = clean_env() | session_vars(resolve(a.session)), start_time(a.pid)
+    if ident is None:
+        print(f"pid {a.pid} already exited")
+        return 0
+    win = find_window(env, a.pid, 5)
+    xdotool(env, "windowactivate", "--sync", win, "key", "--clearmodifiers", "alt+F4")
+    t0 = time.monotonic()
+    while alive([a.pid, ident]) and time.monotonic() - t0 < a.timeout:
+        time.sleep(0.2)
+    if alive([a.pid, ident]):
+        print(
+            f"pid {a.pid} still running {a.timeout:g}s after the close request (not killed)"
+        )
+        return 1
+    print(f"pid {a.pid} exited {time.monotonic() - t0:.1f}s after the close request")
+    return 0
+
+
+def cmd_shot(a) -> int:
+    """Screenshot with secrets painted over, written atomically (see shot.py)."""
+    import shot  # needs the a11y tools: loaded only here
+
+    try:
+        return shot.run(resolve(a.session), a)
+    except shot.ShotError as e:
+        raise SessionError(str(e)) from e
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -425,7 +546,7 @@ def build_parser() -> argparse.ArgumentParser:
         p = sub.add_parser(name)
         p.set_defaults(fn=fn)
         if session:
-            p.add_argument("--session", help="session name (default: the only one)")
+            p.add_argument("--session", help=f"session name (or ${SESSION_ENV})")
         return p
 
     add("check", cmd_check, session=False)
@@ -440,6 +561,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("cmd", nargs=argparse.REMAINDER)
     add("env", cmd_env)
     add("status", cmd_status)
+    p = add("shot", cmd_shot)
+    p.add_argument("file")
+    p.add_argument("--mask-role", action="append", default=[], metavar="ROLE")
+    p.add_argument("--mask-label", action="append", default=[], metavar="REGEX")
+    p.add_argument("--no-mask", action="store_true", help="skip the secret masking")
+    p = add("window", cmd_window)
+    p.add_argument("pid", type=int)
+    p.add_argument("--size", help="WxH (default: the screen minus 20 pixels)")
+    p.add_argument("--timeout", type=float, default=60)
+    p = add("close", cmd_close)
+    p.add_argument("pid", type=int)
+    p.add_argument("--timeout", type=float, default=60)
     p = add("stop", cmd_stop)
     p.add_argument(
         "--grace", type=float, default=DEFAULT_GRACE, help="seconds for apps"
@@ -453,6 +586,8 @@ def main(argv: list[str] | None = None) -> int:
         return args.fn(args)
     except (SessionError, OSError) as e:
         print(f"session.py: {e}", file=sys.stderr)
+        if args.command == "run":
+            return OWN_FAILURE
         return 1 if isinstance(e, NoSession) else 2
 
 

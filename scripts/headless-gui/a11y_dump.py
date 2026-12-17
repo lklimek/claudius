@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
 """Print the AT-SPI accessibility tree of a running GUI app: roles, labels, geometry.
 
-  a11y_dump.py [APP] [--grep TEXT] [--roles] [--list] [--session NAME]
+  a11y_dump.py [APP] --session NAME [--grep TEXT] [--roles] [--list]
+               [--states] [--focused] [--values] [--visible] [--role ROLE] [--nth N] [--limit N]
 
-APP     case-insensitive substring of the AT-SPI application name (default:
-        env A11Y_APP; without either, every app on the session bus is dumped)
---grep  only nodes whose line contains TEXT (case-insensitive)
---roles with --grep, also keep unlabeled nodes (to find interactive widgets)
---list  only list application names
+APP       case-insensitive substring of the AT-SPI application name (default:
+          env A11Y_APP; without either, every app on the session bus is dumped)
+--grep    only nodes whose line contains TEXT (case-insensitive)
+--roles   with --grep, also keep unlabeled nodes (to find interactive widgets)
+--list    only list application names
+--states  add states=FOCUSED,ENABLED,CHECKED,SELECTED,SHOWING (those that hold)
+--focused only the focused node(s), with states
+--values  add value='...' of entries; passwords and secret-named entries print ***
+--visible only nodes showing, on screen and inside their window and scroll areas
+--role, --nth (1-based), --limit: keep the role / the Nth / the first N matching nodes
 
 Each line: [role] 'label' @(x,y wxh) center=(cx,cy), desktop pixels: click the
-center. Exit 0 printed, 1 nothing matched --grep, 2 error (no session, app
+center. Exit 0 printed, 1 nothing matched a filter, 2 error (no session, app
 not on the bus). Needs python3-pyatspi and an app with accessibility enabled.
 """
 
@@ -24,34 +30,54 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import a11y_common as common  # noqa: E402
 
 
-def format_node(pyatspi, node, depth: int) -> tuple[str, str]:
-    """Return (line, label) for a node."""
+def value_of(node):
     try:
-        role = node.getRoleName()
+        text = node.queryText()
+        return text.getText(0, text.characterCount)
     except Exception:
-        role = "?"
-    label = common.label_of(node)
+        return None
+
+
+def format_node(pyatspi, node, depth: int, a) -> tuple[str, str]:
+    """Return (line, label) for a node."""
+    role, label = common.role_of(node), common.label_of(node)
     geo = common.geometry(pyatspi, node)
     where = (
         f" @({geo[0]},{geo[1]} {geo[2]}x{geo[3]}) center=({geo[4]},{geo[5]})"
         if geo
         else ""
     )
-    return f"{'  ' * depth}[{role}] {label!r}{where}", label
+    line = f"{'  ' * depth}[{role}] {label!r}{where}"
+    if a.states or a.focused:
+        line += " states=" + ",".join(common.state_names(pyatspi, node))
+    value = value_of(node) if a.values and role in common.VALUE_ROLES else None
+    if value is not None:
+        line += (
+            f" value={'***' if value and common.is_secret(role, label) else value!r}"
+        )
+    return line, label
 
 
-def dump(pyatspi, root, grep=None, roles=False, out=print) -> int:
+def dump(pyatspi, root, a, out=print) -> int:
     """Walk the tree depth first; return the number of lines printed."""
-    needle = grep.lower() if grep else None
-    printed = 0
-    stack = [(root, 0)]
-    while stack:
-        node, depth = stack.pop()
-        line, label = format_node(pyatspi, node, depth)
-        if needle is None or needle in line.lower() or (roles and not label):
-            out(line)
-            printed += 1
-        stack.extend((c, depth + 1) for c in reversed(common.children(node)[0]))
+    needle = a.grep.lower() if a.grep else None
+    printed = matched = 0
+    for node, depth, clip in common.Walk(pyatspi, root):
+        line, label = format_node(pyatspi, node, depth, a)
+        if (
+            (a.role and common.role_of(node) != a.role)
+            or (a.visible and common.locate(pyatspi, node, clip)[1])
+            or (a.focused and "FOCUSED" not in common.state_names(pyatspi, node))
+            or (needle and needle not in line.lower() and not (a.roles and not label))
+        ):
+            continue
+        matched += 1
+        if a.nth and matched != a.nth:
+            continue
+        out(line)
+        printed += 1
+        if a.limit and printed >= a.limit:
+            break
     return printed
 
 
@@ -77,8 +103,9 @@ def run(pyatspi, args, out=print, err=None) -> int:
     printed = 0
     for app in apps:
         out(f"=== APP: {common.app_name(app)} ===")
-        printed += dump(pyatspi, app, args.grep, args.roles, out)
-    return 0 if printed or not args.grep else 1
+        printed += dump(pyatspi, app, args, out)
+    filtered = args.grep or args.role or args.focused or args.nth
+    return 0 if printed or not filtered else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -87,9 +114,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument("app", nargs="?", default=os.environ.get("A11Y_APP"))
     ap.add_argument("--grep")
-    ap.add_argument("--roles", action="store_true")
-    ap.add_argument("--list", action="store_true")
+    for flag in ("roles", "list", "states", "focused", "values"):
+        ap.add_argument(f"--{flag}", action="store_true")
     ap.add_argument("--session")
+    common.add_filters(ap)
     return ap
 
 
