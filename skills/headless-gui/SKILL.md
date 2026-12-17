@@ -1,7 +1,7 @@
 ---
 name: headless-gui
 description: "This skill should be used when launching, reading, driving or visually verifying a desktop GUI app on a headless Linux machine (testing a GUI change, reproducing a UI bug, capturing screenshots as evidence). It starts a private virtual display with its own accessibility bus, reads widgets from the accessibility tree before pixels, and waits on UI state instead of sleeping."
-allowed-tools: Read, Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/session.py check), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/session.py start *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/session.py status *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/session.py env *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/session.py stop *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/a11y_dump.py *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/wait_for.py *)
+allowed-tools: Read, Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/session.py check), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/session.py start *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/session.py status *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/session.py env *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/session.py stop *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/session.py shot *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/session.py window *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/session.py close *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/a11y_dump.py *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/wait_for.py *)
 ---
 
 # Headless GUI
@@ -26,62 +26,74 @@ GUI runtime libraries on a machine without a GPU (egui/winit-class apps): `mesa-
 
 ```bash
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/session.py start --name task-1 [--size 1280x800]
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/session.py run --session task-1 --detach --log app.log -- ./my-app
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/session.py run --session task-1 --detach --log app.log --isolate /abs/existing/dir -- ./my-app
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/session.py run --session task-1 -- xdotool key Escape
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/session.py window PID --session task-1 [--size WxH]
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/session.py status --session task-1
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/session.py close PID --session task-1 [--timeout 60]
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/session.py stop --session task-1 [--grace 60]
 ```
 
-- `start` picks a free display number (`-displayfd`), a private D-Bus session bus (and with it the a11y bus) and a private runtime dir; the user's display, buses and settings are never touched. A second `start` with a live name refuses.
-- **Unique `--name` per task** (`task-<id>`), then `--session NAME` on every command (or `HEADLESS_GUI_SESSION`). Without it a command uses the only session and refuses when several exist, so stop only what your task started.
-- `run` executes any command inside the session and is deliberately not pre-approved: expect a permission prompt. It scrubs the caller's display, Wayland, compositor-socket, bus and settings variables and pins the X11 backends. `--isolate DIR --env K=V` starts the app with a minimal environment (`HOME=DIR`, `PATH`, `LANG`, `BROWSER=/bin/true`, the session variables, your pairs): use it for apps with user data. Never attach to a running instance of the user's. `--detach` loses the exit status: poll its pid. Without `--log` a detached app logs into the session directory, deleted by `stop`.
-- Shell state does not persist between Bash calls: prefix each call with `session.py run --`; or, for short helper commands, `ENVSNIP=$(session.py env --session N) || exit 1; eval "$ENVSNIP"` (it unsets the caller's desktop variables). Apps started that way are not stopped by `stop`: launch apps with `run`.
+- `start` picks a free display number (`-displayfd`), a private D-Bus session bus (and with it the a11y bus) and a private runtime dir; the user's display, buses and settings are never touched. A second `start` with a live name refuses; without `--name` the session is called `default`: always pass a unique one (`task-<id>`).
+- **Every other command needs `--session NAME`** (or `HEADLESS_GUI_SESSION`), also with a single session: a sole session may be another task's. An empty name is an error. Stop only what your task started.
+- `run` executes any command inside the session and is deliberately not pre-approved: expect a permission prompt. It scrubs the caller's display, Wayland, compositor, bus and settings variables (by name and prefix, any case) and pins the X11 backends. A plain `run` still passes the caller's other variables, secrets included: use `--isolate DIR` (an existing absolute directory) for any app with user data or credentials: minimal environment (`HOME=DIR`, `PATH`, `LANG`, `BROWSER=/bin/true`, the session variables, your `--env K=V` pairs). Never attach to a running instance of the user's. `--detach` loses the exit status: poll its pid. Without `--log` a detached app logs into the session directory, deleted by `stop`.
+- `run` exits with the command's status (a signal N: 128+N) and **125** for its own failures (no session, bad option, cannot start); other commands: `0` ok, `1` no live session, `2` error.
+- Shell state does not persist between Bash calls: prefix each call with `session.py run --session N --`; or, for short helper commands, `ENVSNIP=$(session.py env --session N) || exit 1; eval "$ENVSNIP"` (it unsets the caller's desktop variables). Apps started that way are not stopped by `stop`: launch apps with `run`.
 - `stop` sends SIGTERM to apps started with `run`, waits up to `--grace` (default 60 s), then SIGKILL, then stops Openbox, the bus and Xvfb. Always stop when done, also after failures.
-- Exit codes: `0` ok, `1` no live session, `2` error; `run` returns the command's own status.
 
 ## Locate and read: accessibility tree first
 
 ```bash
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/a11y_dump.py --list                      # apps on the session's a11y bus
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/a11y_dump.py my-app --grep "save"        # [role] 'label' @(x,y wxh) center=(cx,cy)
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/a11y_dump.py --session task-1 --list                       # apps on the session's a11y bus
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/a11y_dump.py my-app --session task-1 --grep "save" --visible # [role] 'label' @(x,y wxh) center=(cx,cy)
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/a11y_dump.py my-app --session task-1 --focused              # who has the focus
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/a11y_dump.py my-app --session task-1 --role entry --states --values
 ```
 
-- Click the printed `center`: `session.py run -- xdotool mousemove CX CY sleep 0.3 click 1`. Type after clicking a field: `xdotool type --delay 40 -- "text"`; keys: `xdotool key ctrl+a Tab Return`; scroll: `xdotool click --repeat 10 5` (4 = up).
+- `--states` adds FOCUSED/ENABLED/CHECKED/SELECTED/SHOWING; `--values` adds entry text (passwords and secret-named entries print `***`, never plain); `--visible` keeps nodes showing inside their window and scroll areas; `--role ROLE`, `--nth N`, `--limit N` narrow the list. Exit 1: nothing matched a filter.
+- Prefer acting by label: `wait_for.py --click` / `--invoke`. Raw coordinates: click the printed `center` with `session.py run --session task-1 -- xdotool mousemove CX CY sleep 0.3 click 1`. Type after clicking a field: `xdotool type --delay 40 -- "text"`; keys: `xdotool key ctrl+a Tab Return`; scroll: `xdotool click --repeat 10 5` (4 = up).
 - The app must expose accessibility; GTK and Qt follow the environment `run` sets, others (AccessKit) may need a flag: check its docs. Empty app list: accessibility off, window not focused, or the app crashed. `dbind-WARNING` lines are harmless.
-- Only the current frame is exposed and the tree can lag after a transition. One text can appear as both `label` and `button`: choose by role. Toolkits list elements cut off outside the window as showing: check the center lies inside the window before clicking.
-- Read values (balances, identifiers, addresses) from the tree or the app's copy control plus `session.py run -- xclip -selection clipboard -o`; never transcribe long identifiers from an image.
+- Only the current frame is exposed. One text can appear as both `label` and `button`: choose with `--role`.
+- Read values (balances, identifiers, addresses) from the tree or the app's copy control plus `session.py run --session task-1 -- xclip -selection clipboard -o`; never transcribe long identifiers from an image.
 
 ## Windows and input
 
-- Wait for the window, stopping early if the app died: `session.py run -- sh -c 'for i in $(seq 120); do xdotool search --onlyvisible --pid PID && exit 0; kill -0 PID 2>/dev/null || exit 2; sleep 1; done; exit 1'` (0 mapped, 2 died, 1 timeout).
-- Size it slightly under the screen so borders stay visible (1280x800: `xdotool windowsize WIN 1260 780 windowmove WIN 10 0`).
-- Before input: `xdotool windowactivate --sync WIN`; add `--clearmodifiers` to `key`/`type`. Hover about 0.3 s between `mousemove` and `click`: immediate-mode toolkits need a frame with the pointer over a widget (`wait_for.py --click` does this).
+- After launch: `session.py window PID --session task-1` waits for the app's window (stops early if the app died), sizes it slightly under the screen so borders stay visible, moves it to 10,0 and activates it.
+- Before raw input: `xdotool windowactivate --sync WIN`; add `--clearmodifiers` to `key`/`type`. Hover about 0.3 s between `mousemove` and `click`: immediate-mode toolkits need a frame with the pointer over a widget (`wait_for.py --click` does this).
 
 ## After launch: is it healthy?
 
-`kill -0 PID`; screenshot the window center (`session.py run -- scrot -o -a X,Y,W,H shot.png`, view with `Read`; one flat color means nothing is drawn yet); `grep -E 'panicked at|FATAL:|Segmentation fault|Traceback' app.log`. Re-check after a few seconds: some apps die after the first frame.
+`kill -0 PID`; a screenshot (below; one flat color means nothing is drawn yet); `grep -E 'panicked at|FATAL:|Segmentation fault|Traceback' app.log`. Re-check after a few seconds: some apps die after the first frame.
 
 ## Wait on state, not time
 
 ```bash
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/wait_for.py --app my-app --label "regex" --timeout 120      # appears; prints center
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/wait_for.py --app my-app --label "Loading" --gone --timeout 600
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/wait_for.py --app my-app --label "^Next$" --click           # wait, then click its center
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/wait_for.py --screen-stable 2 --timeout 30 [--region X,Y,W,H]
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/wait_for.py --screen-change --timeout 30
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/wait_for.py --session task-1 --app my-app --label "regex" --timeout 120      # appears; prints center and "match N of M"
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/wait_for.py --session task-1 --app my-app --label "Loading" --gone --timeout 600
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/wait_for.py --session task-1 --app my-app --label "^Next$" --role "push button" --nth 2 --click
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/wait_for.py --session task-1 --app my-app --label "^Next$" --invoke          # AT-SPI action: no pointer
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/wait_for.py --session task-1 --screen-stable 2 --timeout 30 [--region X,Y,W,H]
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/headless-gui/wait_for.py --session task-1 --screen-change --timeout 30
 ```
 
-Exit `0` reached, `1` timeout, `2` error (no session, app not on the bus or crashed, bad arguments). `--click` skips matches that are hidden, empty or outside the screen; `--gone` needs a completely read tree. Prefer `--label`: spinners keep `--screen-*` from settling. Confirm each action's effect before the next step. Run long waits in the background, not as a long foreground sleep.
+Exit `0` reached, `1` timeout, `2` error (no session, app not on the bus or crashed, bad arguments). Only showing nodes count as present. `--click` skips matches that are empty, outside the screen or clipped by their window or scroll area; `--invoke` needs a showing node with an action and ignores geometry. Both act on the N-th usable match (`--nth`, default first). A timeout says why: no match, or which matches were skipped and for what reason. `--gone` needs a completely read tree and a sighting first (else TIMEOUT "never seen"); add `--allow-unseen` when the label may have vanished before the first look. Prefer `--label`: spinners keep `--screen-*` from settling. Confirm each action's effect before the next step. Run long waits in the background, not as a long foreground sleep.
+
+## egui / AccessKit
+
+- The tree trails the screen by 3-5 s after a transition: gate each step with `wait_for --label NEW`, never dump right after a click.
+- Windows and popups come as role `dialog` without extents; scroll areas are plain panels, so clipping is only partly detectable: re-check `--visible` and a screenshot before trusting a coordinate.
+- Layout shifts (banners, validation text, scroll offset, late dialogs) move coordinates: act by label; `--invoke` also reaches popups drawn under a dialog and widgets behind occlusion.
+- Many widgets are unlabeled; password entries have an empty label: find them with `--role "password text"` or `--focused`.
 
 ## Screenshots, secrets, evidence
 
-- `session.py run -- scrot -o file.png`, then view with `Read`. Re-capture or `--grep` before every click on a screen that may have changed; layout shifts (banners, validation text, scroll offset, late dialogs, modals blocking input) cause most mis-clicks.
-- Screens showing a recovery phrase, password, key or token: capture into a `mkdir -m 700` directory, crop the secret out (`scrot -a`) or skip the shot; never copy such files into evidence, logs or PRs.
+- `session.py shot FILE --session task-1 [--mask-role ROLE]... [--mask-label REGEX]...`, then view with `Read`. It paints black over password entries, entries named like secrets (recovery phrase, seed, password, private key, ...) and the nodes you name, using the accessibility tree; the file appears only once masked (mode 0600) and an unreadable tree is an error (`--no-mask` skips masking: never for shared evidence). Mask before sharing any screenshot; a secret the tree does not expose is not masked: skip that shot.
+- Re-capture or `--grep` before every click on a screen that may have changed. Never copy secret-bearing files into evidence, logs or PRs.
 - Before reporting a broken control: reproduce 3-5 times, find a working sibling control, check the app log at that time, read the source gating. Keep screenshots plus a short index (step, expectation, result) outside the source tree; use `visual-diff` for annotated galleries.
 
 ## Graceful shutdown
 
-An app with a database can need up to a minute to exit. Close it the way a user would (its quit control, or `xdotool windowactivate --sync WIN key alt+F4`), wait for its pid to exit, then `stop`. `stop` terminates apps first and waits `--grace`, but never rely on SIGKILL for apps that persist state.
+An app with a database can need up to a minute to exit. `session.py close PID --session task-1` sends the user's close (Alt+F4) to its window, waits up to `--timeout` and reports whether the process exited (exit 1, not killed, when it did not; the exit status is not available, read the app log). Then `stop`: it terminates apps first and waits `--grace`, but never rely on SIGKILL for apps that persist state.
 
 ## Limitations
 
@@ -90,4 +102,4 @@ Protects against accidents and collisions with the user's desktop or other sessi
 - A state directory path with characters outside `A-Za-z0-9/._-` (`HEADLESS_GUI_HOME`) works for the session bus but at-spi does not escape its own address: apps may not reach the accessibility bus.
 - `--env` cannot set display, bus or other desktop variables; `start` refuses a state directory it did not create.
 - The X display has no authorization cookie; it is not network-reachable (`-nolisten tcp`) but any local process of the user can connect.
-- `a11y_dump` and `wait_for` reads can block past `--timeout` while the app hangs.
+- `a11y_dump`, `wait_for` and `shot` reads can block past `--timeout` while the app hangs.

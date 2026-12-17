@@ -197,6 +197,9 @@ def test_headless_gui_never_pre_approves_arbitrary_command_execution() -> None:
         "status --session x",
         "env",
         "stop --grace 5",
+        "shot f.png --session x",
+        "window 12 --session x",
+        "close 12 --session x",
     ):
         assert any(rule_matches(f"{prefix} {sub}", r) for r in rules), sub
     assert any("session.py run" in line for line in body.splitlines()), "documented"
