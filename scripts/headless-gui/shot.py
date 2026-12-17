@@ -100,19 +100,44 @@ def grab() -> bytes:
     return done.stdout
 
 
-def secret_rects(pyatspi, roles, patterns):
+def window_pids(ignore=()) -> set[int]:
+    """Pids owning a visible window on the display (xdotool), except those in ignore."""
+    pids = set()
+    try:
+        found = subprocess.run(
+            ["xdotool", "search", "--onlyvisible", "--name", ""],
+            capture_output=True, text=True, timeout=10,
+        )  # fmt: skip
+        for win in found.stdout.split():
+            out = subprocess.run(
+                ["xdotool", "getwindowpid", win],
+                capture_output=True, text=True, timeout=10,
+            )  # fmt: skip
+            if out.returncode == 0 and out.stdout.strip().isdigit():
+                pids.add(int(out.stdout))
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ShotError(f"xdotool failed: {e}") from e
+    return pids - set(ignore)
+
+
+def secret_rects(pyatspi, roles, patterns, windows=()):
     """Rectangles of every showing node that is secret or asked for. Fails closed: an
-    empty or partly unreadable tree, or a secret without extents, is an error (a node
-    missed could leave a secret visible)."""
+    app without nodes, a visible window (pid in windows) without an accessibility app,
+    a partly unreadable tree, or a secret without extents is an error (a node missed
+    could leave a secret visible)."""
     try:
         apps, complete = common.children(pyatspi.Registry.getDesktop(0))
     except Exception as e:
         raise ShotError(
             f"accessibility tree unreadable ({e}): retry, or --no-mask"
         ) from e
-    rects, nodes = [], 0
+    rects, pids = [], set()
     for app in apps:
-        walk = common.Walk(pyatspi, app)
+        walk, nodes = common.Walk(pyatspi, app), 0
+        try:
+            pids.add(app.get_process_id())
+        except Exception:
+            complete = False
         for node, _, _ in walk:
             nodes += 1
             role, label = walk.read(common.role_of, node), walk.label(node)
@@ -132,9 +157,17 @@ def secret_rects(pyatspi, roles, patterns):
                 )
             rects.append((geo[0], geo[1], geo[0] + geo[2], geo[1] + geo[3]))
         complete = complete and walk.complete
-    if nodes <= len(apps):
+        if nodes <= 1:
+            raise ShotError(
+                f"{common.app_name(app)!r} exposes no accessibility tree: cannot mask; retry, or --no-mask"
+            )
+    if not apps:
         raise ShotError(
-            "empty accessibility tree (no app, or accessibility off): cannot mask; retry, or --no-mask"
+            "no application on the accessibility bus: cannot mask; retry, or --no-mask"
+        )
+    if set(windows) - pids:
+        raise ShotError(
+            f"visible window of pid {sorted(set(windows) - pids)} has no accessibility app: cannot mask; retry, or --no-mask"
         )
     if not complete:
         raise ShotError("accessibility tree not fully readable: retry, or --no-mask")
@@ -185,7 +218,8 @@ def run(st: dict, a) -> int:
             raise ShotError(f"bad --mask-label regex: {e}") from e
 
     def find():
-        return secret_rects(pyatspi, set(a.mask_role), patterns)
+        windows = window_pids(ignore=[e[0] for e in st["procs"].values()])
+        return secret_rects(pyatspi, set(a.mask_role), patterns, windows)
 
     try:
         masked = take(a.file, None if a.no_mask else find)

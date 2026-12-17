@@ -13,7 +13,8 @@ SCREEN = [1280, 800]  # size of the bound session's display
 SECRET_ROLES = {"password text"}
 VALUE_ROLES = {"entry", "text", "password text", "spin button", "combo box"}
 SECRET_LABEL = re.compile(
-    r"recovery|mnemonic|seed|passphrase|password|private ?key|api ?key|secret|token|\bwif\b",
+    r"recovery|mnemonic|seed|passphrase|password|private ?key|api ?key|secret"
+    r"|(api|auth|access|bearer|refresh) ?token|\bwif\b|\bpin\b",
     re.I,
 )
 STATES = ("FOCUSED", "ENABLED", "CHECKED", "SELECTED", "SHOWING")
@@ -52,21 +53,23 @@ class ReadIncomplete(Exception):
 
 def role_of(node, strict: bool = False) -> str:
     try:
-        return node.getRoleName()
+        role = node.getRoleName()
     except Exception as e:
         if strict:
             raise ReadIncomplete(str(e)) from e
         return "?"
+    if strict and not role:  # a node that cannot be classified is not read
+        raise ReadIncomplete("no role")
+    return role
 
 
 def is_secret(role: str, label: str) -> bool:
     """A node whose text must never be printed or left visible in a shared screenshot:
     a password, an unnamed entry, or an entry named like a secret (case, `_`, `-` and
-    camelCase insensitive)."""
+    camelCase insensitive: both the raw and the split form are matched)."""
     spaced = re.sub(r"[_-]+", " ", re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", label))
-    return role in SECRET_ROLES or (
-        role in VALUE_ROLES and (not label or bool(SECRET_LABEL.search(spaced)))
-    )
+    named = SECRET_LABEL.search(label) or SECRET_LABEL.search(spaced)
+    return role in SECRET_ROLES or (role in VALUE_ROLES and (not label or bool(named)))
 
 
 def state_names(pyatspi, node, strict: bool = False) -> list[str]:
@@ -110,26 +113,30 @@ def label_of(node, strict: bool = False) -> str:
         return ""
 
 
-def geometry(pyatspi, node):
-    """Desktop-pixel (x, y, w, h, cx, cy) or None when the node has no geometry."""
+def geometry(pyatspi, node, strict: bool = False):
+    """Desktop-pixel (x, y, w, h, cx, cy), or None when the node has no geometry (or,
+    unless strict, when it cannot be read: strict raises ReadIncomplete)."""
     try:
         x, y, w, h = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-    except Exception:
+    except NotImplementedError:
+        return None
+    except Exception as e:
+        if strict:
+            raise ReadIncomplete(str(e)) from e
         return None
     return x, y, w, h, x + w // 2, y + h // 2
 
 
-def clip_for_children(pyatspi, node, clip, role=None):
-    """Intersect clip (x0, y0, x1, y1) with the node's box when it bounds its children.
+def clip_for_children(role, geo, clip):
+    """Intersect clip (x0, y0, x1, y1) with the box geo (see geometry) of a node of that
+    role when it bounds its children.
 
     Toolkits report elements cut off outside their window or scroll area as showing.
     A dialog without extents (egui windows and popups) leaves the clip as is; any
     other bounding node whose box cannot be read leaves nothing clickable below it.
     """
-    role = role or role_of(node)
     if role not in CLIP_ROLES:
         return clip
-    geo = geometry(pyatspi, node)
     if geo is None or geo[2] <= 0 or geo[3] <= 0:
         return clip if role == "dialog" else (0, 0, 0, 0)
     box = (geo[0], geo[1], geo[0] + geo[2], geo[1] + geo[3])
@@ -146,8 +153,8 @@ def clip_for_children(pyatspi, node, clip, role=None):
 def locate(pyatspi, node, clip=None, strict=False):
     """(center, why): why is None when the node is showing, non-empty, on the screen and
     inside clip, else the reason it cannot be clicked. strict: an unreadable state
-    raises ReadIncomplete instead of reading as "not showing"."""
-    geo = geometry(pyatspi, node)
+    or geometry raises ReadIncomplete instead of reading as "not showing"/"no extents"."""
+    geo = geometry(pyatspi, node, strict)
     if "SHOWING" not in state_names(pyatspi, node, strict):
         return geo and geo[4:6], "not showing"
     if geo is None or geo[2] <= 0 or geo[3] <= 0:
@@ -216,7 +223,9 @@ class Walk:
             yield node, depth, clip
             kids, ok = children(node)
             self.complete = self.complete and ok
-            kid_clip = clip_for_children(
-                self.pyatspi, node, clip, self.read(role_of, node)
+            role = self.read(role_of, node)
+            geo = (
+                self.read(geometry, self.pyatspi, node) if role in CLIP_ROLES else None
             )
+            kid_clip = clip_for_children(role, geo, clip)
             stack.extend((k, depth + 1, kid_clip) for k in reversed(kids))

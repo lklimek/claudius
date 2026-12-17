@@ -340,7 +340,10 @@ def test_close_reports_and_never_kills(state_dir, xdo):
     try:
         argv = ["close", str(proc.pid), "--session", "a"]
         assert session.main([*argv, "--timeout", "0.5"]) == 1  # the app ignores Alt+F4
-        assert proc.poll() is None  # still alive: close never kills
+        with pytest.raises(subprocess.TimeoutExpired):
+            proc.wait(
+                0.5
+            )  # still alive well after a kill would have landed: close never kills
         xdo.kill = proc
         assert session.main(argv) == 0
         assert proc.wait(timeout=5) is not None
@@ -395,6 +398,14 @@ def test_window_and_close_only_act_on_apps_run_started(state_dir, xdo):
             p.kill()
             p.wait()
         subprocess.run(["kill", str(child)])
+
+
+def test_a_failing_xdotool_is_an_error_unless_the_caller_expects_it(monkeypatch):
+    failed = SimpleNamespace(stdout="", stderr="boom", returncode=1)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: failed)
+    with pytest.raises(session.SessionError, match="boom"):
+        session.xdotool({}, "windowsize")
+    assert session.xdotool({}, "search", check=False).returncode == 1
 
 
 def test_teardown_stops_apps_then_window_manager_and_bus_then_xvfb(
@@ -462,8 +473,17 @@ class Node:
         return SimpleNamespace(
             nActions=len(self.actions),
             getName=lambda i: self.actions[i],
-            doAction=lambda i: self.done.append(i) or self.accept,
+            doAction=self.do_action,
         )
+
+    def do_action(self, i):
+        self.done.append(i)
+        if self.accept == "raise":
+            raise RuntimeError("reply lost")
+        return self.accept
+
+    def get_process_id(self):
+        return getattr(self, "pid", 0)
 
     def getState(self):
         self.fail("state")
@@ -731,6 +751,25 @@ def test_a_node_that_vanishes_before_the_action_is_rescanned_once(monkeypatch):
         run_label(monkeypatch, always, Clock(), label_args(invoke=True))
 
 
+def test_an_action_that_raised_after_it_was_sent_is_never_repeated(monkeypatch):
+    node = Node("Done", actions=["click"], accept="raise")
+    scan = lambda c: ([M("b", "Done", (0, 0), None, node)], True)  # noqa: E731
+    with pytest.raises(wait_for.WaitError) as e:
+        run_label(monkeypatch, scan, Clock(), label_args(invoke=True))
+    assert node.done == [0] and not isinstance(e.value, wait_for.Vanished)
+
+
+def test_nth_and_limit_must_be_at_least_one_in_both_tools(monkeypatch, capsys):
+    for flag in ("--nth", "--limit"):
+        assert a11y_dump.main([flag, "0"]) == 2
+        with pytest.raises(wait_for.WaitError):
+            wait_for.validate(
+                wait_for.build_parser().parse_args(
+                    ["--label", "x", "--app", "a", flag, "0"]
+                )
+            )
+
+
 def test_wait_label_errors_when_the_app_is_missing_or_vanishes(monkeypatch):
     monkeypatch.setattr(a11y_common, "find_app", lambda *_: None)
     clock = Clock()
@@ -885,20 +924,37 @@ def test_dump_masks_unnamed_entries_and_password_names_that_hold_the_value():
         "PrivateKey",
         "private_key",
         "WIF",
-        "Token",
         "MNEMONIC",
         "Seed phrase",
         "passphrase",
         "Recovery phrase word 3",
+        "PassPhrase",
+        "walletPassPhrase",
+        "passWord",
+        "PIN",
+        "walletPin",
+        "access_token",
+        "authToken",
+        "Bearer token",
+        "Private key",
     ],
 )
-def test_secret_names_are_matched_by_normalised_form(label):
+def test_secret_names_are_matched_by_raw_and_normalised_form(label):
     assert a11y_common.is_secret("entry", label)
 
 
 def test_ordinary_entries_are_not_secrets_but_unnamed_ones_are():
     assert not any(
-        a11y_common.is_secret("entry", n) for n in ("Name", "Amount", "Address")
+        a11y_common.is_secret("entry", n)
+        for n in (
+            "Name",
+            "Amount",
+            "Address",
+            "Token name",
+            "Tokens",
+            "Pinned",
+            "Spinner",
+        )
     )
     assert not a11y_common.is_secret(
         "label", "Recovery phrase"
@@ -908,8 +964,24 @@ def test_ordinary_entries_are_not_secrets_but_unnamed_ones_are():
 def test_a_frame_with_unreadable_extents_clips_everything_below_but_a_dialog_does_not():
     frame = Node("w", "frame", broken={"component"}, kids=[Node("Next")])
     dialog = Node("", "dialog", broken={"component"}, kids=[Node("Next")])
-    assert reasons(tree(frame))[0] == ["clipped"]
-    assert reasons(tree(dialog))[0] == [None]
+    assert reasons(tree(frame))[:3:2] == (
+        ["clipped"],
+        False,
+    )  # and nothing is confirmed
+    assert reasons(tree(dialog))[:3:2] == ([None], False)
+
+
+def test_unreadable_geometry_or_action_reads_make_the_scan_incomplete():
+    class NoAction(Node):
+        def queryAction(self):
+            raise RuntimeError("gone")
+
+    for how, node in (
+        ("click", Node("Next", broken={"component"})),
+        ("invoke", NoAction("Next")),
+    ):
+        why, found, complete = reasons(tree(node), how)
+        assert not complete and not found  # not an unusable match that shifts --nth
 
 
 def test_a_match_with_unreadable_state_or_role_makes_the_scan_incomplete():
@@ -1049,6 +1121,7 @@ def test_secret_rects_adds_the_requested_roles_and_labels_and_skips_hidden_nodes
         tree(Node("", "password text", broken={"state"})),
         tree(Node("ok", broken={"role"})),
         tree(),  # no node but the application itself: accessibility is not there
+        tree(Node("ok", role="")),  # a node without a role cannot be classified
     ],
 )
 def test_secret_rects_fails_closed(tree_):
@@ -1056,6 +1129,46 @@ def test_secret_rects_fails_closed(tree_):
         shot.secret_rects(desk(tree_), set(), [])
     with pytest.raises(shot.ShotError):
         shot.secret_rects(desk(), set(), [])  # no application at all
+
+
+def test_secret_rects_refuses_an_empty_app_next_to_a_populated_one():
+    with pytest.raises(shot.ShotError):
+        shot.secret_rects(desk(tree(Node("Go")), tree()), set(), [])
+
+
+def test_secret_rects_refuses_a_visible_window_without_an_accessibility_app():
+    app = tree(Node("Go"))
+    app.pid = 7
+    assert shot.secret_rects(desk(app), set(), [], windows={7}) == []
+    with pytest.raises(shot.ShotError, match="no accessibility"):
+        shot.secret_rects(desk(app), set(), [], windows={7, 9})
+
+
+def test_grab_accepts_only_png_output(monkeypatch):
+    def run_with(out, code=0):
+        monkeypatch.setattr(
+            subprocess,
+            "run",
+            lambda *a, **k: SimpleNamespace(stdout=out, returncode=code),
+        )
+        return shot.grab
+
+    assert run_with(PNG8)() == PNG8
+    for out, code in ((b"junk", 0), (PNG8, 1)):
+        with pytest.raises(shot.ShotError):
+            run_with(out, code)()
+
+
+def test_shot_installs_a_sigterm_handler_that_runs_the_cleanup(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(
+        session.signal, "signal", lambda sig, fn: seen.update({sig: fn})
+    )
+    monkeypatch.setattr(session, "resolve", lambda _n: {})
+    monkeypatch.setattr(shot, "run", lambda st, a: 0)
+    assert session.cmd_shot(SimpleNamespace(session="a")) == 0
+    with pytest.raises(SystemExit):
+        seen[session.signal.SIGTERM]()
 
 
 # ---------------------------------------------------------------- real session

@@ -65,10 +65,14 @@ class Match(NamedTuple):
     node: Any
 
 
-def has_action(node) -> bool:
+def has_action(node, strict: bool = False) -> bool:
     try:
         return node.queryAction().nActions > 0
-    except Exception:
+    except NotImplementedError:
+        return False  # no Action interface: a plain "no action"
+    except Exception as e:
+        if strict:
+            raise common.ReadIncomplete(str(e)) from e
         return False
 
 
@@ -90,8 +94,13 @@ def find_matches(pyatspi, root, rx, how, role=None):
         if kind is None or loc is None or (role and kind != role):
             continue  # unreadable: the scan is incomplete, nothing acts on it
         center, why = loc
-        if why != "not showing" and how != "click":
-            why = None if how == "appear" or has_action(node) else "no action"
+        if why != "not showing" and how == "invoke":
+            actionable = walk.read(has_action, node)
+            if actionable is None:
+                continue
+            why = None if actionable else "no action"
+        elif why != "not showing" and how == "appear":
+            why = None
         found.append(Match(kind, label, center, why, node))
     return found, walk.complete
 
@@ -99,9 +108,13 @@ def find_matches(pyatspi, root, rx, how, role=None):
 def invoke(node) -> str:
     try:
         action = node.queryAction()
-        name, done = action.getName(0), action.doAction(0)
-    except Exception as e:
+        name = action.getName(0)
+    except Exception as e:  # nothing was sent: safe to rescan
         raise Vanished(f"cannot run the action (node gone?): {e}") from e
+    try:
+        done = action.doAction(0)
+    except Exception as e:  # sent, reply unknown: never repeat a possibly done action
+        raise WaitError(f"action {name!r} failed after it was sent: {e}") from e
     if not done:
         raise WaitError(f"action {name!r} refused by the app")
     return name
@@ -267,7 +280,9 @@ def validate(args) -> None:
         raise WaitError("--region must be X,Y,W,H")
     if args.interval <= 0 or args.timeout < 0:
         raise WaitError("--interval must be > 0 and --timeout >= 0")
-    if args.nth is not None and args.nth < 1:
+    if (args.nth is not None and args.nth < 1) or (
+        args.limit is not None and args.limit < 1
+    ):
         raise WaitError("--nth is 1-based")
 
 

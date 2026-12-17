@@ -121,7 +121,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
-    if (args.nth or 1) < 1 or (args.limit or 1) < 1:
+    if any(v is not None and v < 1 for v in (args.nth, args.limit)):
         print("a11y_dump: --nth and --limit are 1-based", file=sys.stderr)
         return 2
     try:
