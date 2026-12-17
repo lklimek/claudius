@@ -11,7 +11,9 @@
                (needs a fully read tree and a sighting first, else TIMEOUT "never
                seen"; --allow-unseen drops the sighting)
 --click        click the center of the match (showing, non-empty, on the screen and
-               inside its window and scroll areas; others are skipped with a reason)
+               inside its window and the scroll panes the toolkit exposes (egui
+               exposes none); others are skipped with a reason; acts only on a
+               completely read tree)
 --invoke       run its AT-SPI default action: no pointer, so it works under modals,
                popups and occlusion
 --role, --nth  only nodes of that role; act on the N-th usable match (1-based, default 1)
@@ -51,6 +53,10 @@ class WaitError(Exception):
     """Exit 2: the wait cannot be carried out."""
 
 
+class Vanished(WaitError):
+    """The node to act on is gone or has no readable action."""
+
+
 class Match(NamedTuple):
     role: str
     label: str
@@ -77,19 +83,26 @@ def find_matches(pyatspi, root, rx, how, role=None):
     walk, found = common.Walk(pyatspi, root), []
     for node, _, clip in walk:
         label = walk.label(node)
-        if not label or not rx.search(label) or (role and common.role_of(node) != role):
+        if not label or not rx.search(label):
             continue
-        center, why = common.locate(pyatspi, node, clip)
+        kind = walk.read(common.role_of, node)
+        loc = walk.read(common.locate, pyatspi, node, clip)
+        if kind is None or loc is None or (role and kind != role):
+            continue  # unreadable: the scan is incomplete, nothing acts on it
+        center, why = loc
         if why != "not showing" and how != "click":
             why = None if how == "appear" or has_action(node) else "no action"
-        found.append(Match(common.role_of(node), label, center, why, node))
+        found.append(Match(kind, label, center, why, node))
     return found, walk.complete
 
 
 def invoke(node) -> str:
-    action = node.queryAction()
-    name = action.getName(0)
-    if not action.doAction(0):
+    try:
+        action = node.queryAction()
+        name, done = action.getName(0), action.doAction(0)
+    except Exception as e:
+        raise Vanished(f"cannot run the action (node gone?): {e}") from e
+    if not done:
         raise WaitError(f"action {name!r} refused by the app")
     return name
 
@@ -119,7 +132,7 @@ def wait_label(pyatspi, args, click, now=time.monotonic, sleep=time.sleep, out=p
     )
     start = now()
     deadline = start + args.timeout
-    seen_app = ever_complete = seen = False
+    seen_app = ever_complete = seen = retried = False
     matches, usable, nth = [], [], args.nth or 1
     while True:
         app = common.find_app(pyatspi, args.app)
@@ -132,12 +145,21 @@ def wait_label(pyatspi, args, click, now=time.monotonic, sleep=time.sleep, out=p
             if args.gone and not usable and complete and (seen or args.allow_unseen):
                 out(f"GONE {args.label!r} after {now() - start:.1f}s")
                 return 0
-            if not args.gone and len(usable) >= nth:
+            if (
+                complete and not args.gone and len(usable) >= nth
+            ):  # never act on a partly read tree
                 pick, verb, extra = usable[nth - 1], "FOUND", ""
                 if args.click:
                     click(*pick.center)
                 elif args.invoke:
-                    verb, extra = "INVOKED", f" action={invoke(pick.node)!r}"
+                    try:
+                        verb, extra = "INVOKED", f" action={invoke(pick.node)!r}"
+                    except Vanished:
+                        if retried:  # one rescan, then give up
+                            raise
+                        retried = True
+                        sleep(args.interval)
+                        continue
                 out(
                     f"{verb} [{pick.role}] {pick.label!r} center={pick.center}{extra} "
                     f"match {nth} of {len(usable)} after {now() - start:.1f}s"

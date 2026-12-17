@@ -12,8 +12,10 @@ APP       case-insensitive substring of the AT-SPI application name (default:
 --states  add states=FOCUSED,ENABLED,CHECKED,SELECTED,SHOWING (those that hold)
 --focused only the focused node(s), with states
 --values  add value='...' of entries; passwords and secret-named entries print ***
---visible only nodes showing, on screen and inside their window and scroll areas
---role, --nth (1-based), --limit: keep the role / the Nth / the first N matching nodes
+--visible only nodes showing, on screen and inside their window and the scroll panes
+          the toolkit exposes (egui exposes none: a scrolled-out node still shows)
+--role, --nth (1-based, counts visible nodes), --limit (all apps together): keep the
+          role / the Nth / the first N matching nodes
 
 Each line: [role] 'label' @(x,y wxh) center=(cx,cy), desktop pixels: click the
 center. Exit 0 printed, 1 nothing matched a filter, 2 error (no session, app
@@ -30,14 +32,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import a11y_common as common  # noqa: E402
 
 
-def value_of(node):
-    try:
-        text = node.queryText()
-        return text.getText(0, text.characterCount)
-    except Exception:
-        return None
-
-
 def format_node(pyatspi, node, depth: int, a) -> tuple[str, str]:
     """Return (line, label) for a node."""
     role, label = common.role_of(node), common.label_of(node)
@@ -50,7 +44,7 @@ def format_node(pyatspi, node, depth: int, a) -> tuple[str, str]:
     line = f"{'  ' * depth}[{role}] {label!r}{where}"
     if a.states or a.focused:
         line += " states=" + ",".join(common.state_names(pyatspi, node))
-    value = value_of(node) if a.values and role in common.VALUE_ROLES else None
+    value = common.text_of(node) if a.values and role in common.VALUE_ROLES else None
     if value is not None:
         line += (
             f" value={'***' if value and common.is_secret(role, label) else value!r}"
@@ -58,15 +52,17 @@ def format_node(pyatspi, node, depth: int, a) -> tuple[str, str]:
     return line, label
 
 
-def dump(pyatspi, root, a, out=print) -> int:
-    """Walk the tree depth first; return the number of lines printed."""
+def dump(pyatspi, root, a, out=print, limit=None) -> int:
+    """Walk the tree depth first; return the number of lines printed (at most limit,
+    default --limit). --nth counts visible nodes only, like wait_for's usable matches."""
     needle = a.grep.lower() if a.grep else None
     printed = matched = 0
+    limit = a.limit if limit is None else limit
     for node, depth, clip in common.Walk(pyatspi, root):
         line, label = format_node(pyatspi, node, depth, a)
         if (
             (a.role and common.role_of(node) != a.role)
-            or (a.visible and common.locate(pyatspi, node, clip)[1])
+            or ((a.visible or a.nth) and common.locate(pyatspi, node, clip)[1])
             or (a.focused and "FOCUSED" not in common.state_names(pyatspi, node))
             or (needle and needle not in line.lower() and not (a.roles and not label))
         ):
@@ -76,7 +72,7 @@ def dump(pyatspi, root, a, out=print) -> int:
             continue
         out(line)
         printed += 1
-        if a.limit and printed >= a.limit:
+        if limit and printed >= limit:
             break
     return printed
 
@@ -102,9 +98,11 @@ def run(pyatspi, args, out=print, err=None) -> int:
         return 2
     printed = 0
     for app in apps:
+        if args.limit and printed >= args.limit:
+            break
         out(f"=== APP: {common.app_name(app)} ===")
-        printed += dump(pyatspi, app, args, out)
-    filtered = args.grep or args.role or args.focused or args.nth
+        printed += dump(pyatspi, app, args, out, args.limit and args.limit - printed)
+    filtered = args.grep or args.role or args.focused or args.nth or args.visible
     return 0 if printed or not filtered else 1
 
 
@@ -123,6 +121,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    if (args.nth or 1) < 1 or (args.limit or 1) < 1:
+        print("a11y_dump: --nth and --limit are 1-based", file=sys.stderr)
+        return 2
     try:
         common.apply_session_env(args.session)
     except common.session.SessionError as e:

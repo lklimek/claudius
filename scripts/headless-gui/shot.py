@@ -2,9 +2,10 @@
 
 Masked: password entries, entries named like a secret (recovery phrase, seed,
 password, private key, ...), --mask-role ROLE nodes and --mask-label REGEX nodes,
-located through the accessibility tree. The unmasked capture lives only in a
-private temporary directory that is removed before the command returns; the
-destination appears only once masked (0600), never half-written. PNG handling is
+located through the accessibility tree (labels are never masked). The unmasked
+capture lives only in memory; the destination appears only once masked (0600),
+never half-written. The tree must be complete, non-empty and stable around the
+capture, else nothing is written. PNG handling is
 a small pure-Python decoder/painter (8-bit RGB/RGBA, as scrot writes), so no
 imaging library is required.
 """
@@ -15,7 +16,6 @@ import os
 import re
 import struct
 import subprocess
-import tempfile
 import zlib
 from pathlib import Path
 
@@ -77,8 +77,8 @@ def paint(data: bytes, rects) -> bytes:
     black = b"\0\0\0" if bpp == 3 else b"\0\0\0\xff"
     for x0, y0, x1, y1 in rects:
         x0, x1, y0, y1 = max(x0, 0), min(x1, w), max(y0, 0), min(y1, h)
-        for y in range(y0, y1):
-            rows[y][x0 * bpp : x1 * bpp] = black * max(x1 - x0, 0)
+        for y in range(y0, y1 if x0 < x1 else y0):  # a rectangle off the image is empty
+            rows[y][x0 * bpp : x1 * bpp] = black * (x1 - x0)
 
     def chunk(kind: bytes, body: bytes) -> bytes:
         crc = struct.pack(">I", zlib.crc32(kind + body))
@@ -89,36 +89,41 @@ def paint(data: bytes, rects) -> bytes:
     return PNG + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
 
 
-def grab(path: str) -> None:
+def grab() -> bytes:
+    """A PNG of the screen, held in memory: the unmasked capture never touches the disk."""
     try:
-        done = subprocess.run(["scrot", "-o", path], capture_output=True, timeout=30)
+        done = subprocess.run(["scrot", "-o", "-"], capture_output=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise ShotError(f"scrot failed: {e}") from e
-    if done.returncode:
+    if done.returncode or done.stdout[:8] != PNG:
         raise ShotError("scrot failed (is the display reachable?)")
+    return done.stdout
 
 
 def secret_rects(pyatspi, roles, patterns):
-    """Rectangles of every showing node that is secret or asked for; refuses when the
-    tree cannot be read completely (a node missed could leave a secret visible)."""
-    rects = []
+    """Rectangles of every showing node that is secret or asked for. Fails closed: an
+    empty or partly unreadable tree, or a secret without extents, is an error (a node
+    missed could leave a secret visible)."""
     try:
         apps, complete = common.children(pyatspi.Registry.getDesktop(0))
     except Exception as e:
         raise ShotError(
             f"accessibility tree unreadable ({e}): retry, or --no-mask"
         ) from e
+    rects, nodes = [], 0
     for app in apps:
         walk = common.Walk(pyatspi, app)
         for node, _, _ in walk:
-            role, label = common.role_of(node), walk.label(node)
-            if not (
+            nodes += 1
+            role, label = walk.read(common.role_of, node), walk.label(node)
+            if role is None or not (
                 common.is_secret(role, label)
                 or role in roles
                 or any(p.search(label) for p in patterns)
             ):
                 continue
-            if "SHOWING" not in common.state_names(pyatspi, node):
+            states = walk.read(common.state_names, pyatspi, node)
+            if states is None or "SHOWING" not in states:
                 continue
             geo = common.geometry(pyatspi, node)
             if geo is None or geo[2] <= 0 or geo[3] <= 0:
@@ -127,32 +132,43 @@ def secret_rects(pyatspi, roles, patterns):
                 )
             rects.append((geo[0], geo[1], geo[0] + geo[2], geo[1] + geo[3]))
         complete = complete and walk.complete
+    if nodes <= len(apps):
+        raise ShotError(
+            "empty accessibility tree (no app, or accessibility off): cannot mask; retry, or --no-mask"
+        )
     if not complete:
         raise ShotError("accessibility tree not fully readable: retry, or --no-mask")
     return rects
 
 
 def take(dest, find_rects, capture=grab) -> int:
-    """Capture, mask the rectangles find_rects() returns, save atomically; returns their count."""
+    """Capture, mask the rectangles find_rects() returns (None: --no-mask), save
+    atomically; returns their count. The tree is read before and after the capture
+    (it lags the screen after a transition): a capture is kept only if both agree."""
     dest = Path(dest)
     if dest.exists() and dest.read_bytes()[:8] != PNG:
         raise ShotError(f"{dest} exists and is not a PNG: not overwriting")
-    with tempfile.TemporaryDirectory(
-        prefix="shot-"
-    ) as d:  # 0700, removed on every path
-        raw = os.path.join(d, "raw.png")
-        capture(raw)
-        data, rects = Path(raw).read_bytes(), find_rects()
-        tmp = dest.with_name(f".{dest.name}.{os.getpid()}.tmp")
-        try:
-            with os.fdopen(
-                os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb"
-            ) as f:
-                f.write(paint(data, rects) if rects else data)
-            os.replace(tmp, dest)
-        finally:
-            tmp.unlink(missing_ok=True)
-    return len(rects)
+    for _ in range(2):
+        before = find_rects() if find_rects else None
+        data = capture()
+        rects = find_rects() if find_rects else None
+        if rects == before:
+            break
+    else:
+        raise ShotError(
+            "the screen changed during the capture: wait_for the new screen, then retry"
+        )
+    out = data if rects is None else paint(data, rects)  # paint also validates the PNG
+    tmp = dest.with_name(f".{dest.name}.{os.getpid()}.tmp")
+    try:
+        with os.fdopen(
+            os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb"
+        ) as f:
+            f.write(out)
+        os.replace(tmp, dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return len(rects or [])
 
 
 def run(st: dict, a) -> int:
@@ -169,10 +185,10 @@ def run(st: dict, a) -> int:
             raise ShotError(f"bad --mask-label regex: {e}") from e
 
     def find():
-        return [] if a.no_mask else secret_rects(pyatspi, set(a.mask_role), patterns)
+        return secret_rects(pyatspi, set(a.mask_role), patterns)
 
     try:
-        masked = take(a.file, find)
+        masked = take(a.file, None if a.no_mask else find)
     except OSError as e:
         raise ShotError(str(e)) from e
     print(f"{a.file} masked={masked}")

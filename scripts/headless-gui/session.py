@@ -45,12 +45,12 @@ TOOLS = dict(  # binary -> apt package
 # Variables that would point a child at the caller's desktop, bus or compositor:
 # matched case-insensitively by exact name or prefix.
 DESKTOP_NAMES = set(
-    """DISPLAY XAUTHORITY XDG_RUNTIME_DIR SESSION_MANAGER DESKTOP_STARTUP_ID
-    GSETTINGS_BACKEND GDK_BACKEND SDL_VIDEODRIVER WINIT_UNIX_BACKEND""".split()
+    """DISPLAY XAUTHORITY SESSION_MANAGER DESKTOP_STARTUP_ID GSETTINGS_BACKEND
+    GDK_BACKEND SDL_VIDEODRIVER WINIT_UNIX_BACKEND""".split()
 )
 DESKTOP_PREFIXES = (
     "WAYLAND", "WAYFIRE", "SWAY", "I3", "NIRI", "MIR_", "BSPWM", "HYPRLAND", "KDE_",
-    "XDG_SESSION", "XDG_ACTIVATION", "XDG_SEAT", "XDG_VTNR", "DBUS_", "AT_SPI", "QT_QPA",
+    "XDG_", "DBUS_", "AT_SPI", "QT_QPA",
 )  # fmt: skip
 
 
@@ -210,23 +210,23 @@ def session_vars(st: dict) -> dict[str, str]:
         "SDL_VIDEODRIVER": "x11",
         "WINIT_UNIX_BACKEND": "x11",
         SESSION_ENV: st["name"],
+        STATE_ENV: str(
+            base_dir()
+        ),  # nested helpers bind to this session, not a same-named one
     }
 
 
 def app_env(st: dict, isolate: str | None, extra: list[str]) -> dict[str, str]:
     """An app's environment: the caller's minus desktop variables, or minimal with --isolate."""
     env = clean_env()
-    if isolate:
+    if isolate is not None:  # an empty value is an error, not "omitted"
         if not os.path.isabs(isolate) or not os.path.isdir(isolate):
             raise SessionError(
                 f"--isolate {isolate!r}: need an existing absolute directory"
             )
         env = {k: os.environ[k] for k in ("PATH", "LANG") if k in os.environ}
         env.update(HOME=isolate, BROWSER="/bin/true")
-    pinned = session_vars(st)
-    env = {**env, **parse_env_pairs(extra), **pinned}
-    check_final_env(env, pinned)
-    return env
+    return {**env, **parse_env_pairs(extra), **session_vars(st)}
 
 
 def read_apps(name: str) -> list:
@@ -405,6 +405,9 @@ def cmd_run(a) -> int:
         raise SessionError("run: no command (usage: run [options] -- CMD...)")
     st = resolve(a.session)
     env, out = app_env(st, a.isolate, a.env), None
+    check_final_env(
+        env, session_vars(st)
+    )  # against values built afresh from the record
     if a.detach:
         out = open(a.log or sdir(st["name"]) / f"app-{time.time_ns()}.log", "ab")
     stdin = subprocess.DEVNULL if a.detach else None
@@ -458,13 +461,35 @@ def cmd_stop(a) -> int:
     return 0
 
 
-def xdotool(env: dict, *args: str):
+def xdotool(env: dict, *args: str, check: bool = True):
     try:
-        return subprocess.run(
+        done = subprocess.run(
             ["xdotool", *args], env=env, capture_output=True, text=True, timeout=10
         )
     except (OSError, subprocess.TimeoutExpired) as e:
         raise SessionError(f"xdotool {args[0]}: {e}") from e
+    if check and done.returncode:
+        raise SessionError(f"xdotool {args[0]} failed: {done.stderr.strip()}")
+    return done
+
+
+def parent_pid(pid: int) -> int:
+    try:
+        return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+def check_ours(st: dict, pid: int) -> None:
+    """pid must be an app `run` recorded for this session, or a descendant of one."""
+    mine = {e[0] for e in read_apps(st["name"]) if alive(e)}
+    p = pid
+    while p > 1 and p not in mine:
+        p = parent_pid(p)
+    if p <= 1:
+        raise SessionError(
+            f"pid {pid} was not started by `run` in session {st['name']!r}"
+        )
 
 
 def find_window(env: dict, pid: int, timeout: float) -> str:
@@ -473,7 +498,8 @@ def find_window(env: dict, pid: int, timeout: float) -> str:
     if ident is None:
         raise SessionError(f"pid {pid} is not running")
     while True:
-        wins = xdotool(env, "search", "--onlyvisible", "--pid", str(pid)).stdout.split()
+        search = xdotool(env, "search", "--onlyvisible", "--pid", str(pid), check=False)
+        wins = search.stdout.split()
         if wins:
             sizes = {}
             for w in wins:
@@ -494,6 +520,7 @@ def cmd_window(a) -> int:
     env = clean_env() | session_vars(st)
     if a.size and not re.fullmatch(r"\d+x\d+", a.size):
         raise SessionError(f"bad --size {a.size!r}: use WxH")
+    check_ours(st, a.pid)
     w, h = (
         a.size.split("x")
         if a.size
@@ -508,10 +535,12 @@ def cmd_window(a) -> int:
 
 def cmd_close(a) -> int:
     """Close the app's window like a user (Alt+F4), wait for the process; never kills."""
-    env, ident = clean_env() | session_vars(resolve(a.session)), start_time(a.pid)
+    st = resolve(a.session)
+    env, ident = clean_env() | session_vars(st), start_time(a.pid)
     if ident is None:
         print(f"pid {a.pid} already exited")
         return 0
+    check_ours(st, a.pid)
     win = find_window(env, a.pid, 5)
     xdotool(env, "windowactivate", "--sync", win, "key", "--clearmodifiers", "alt+F4")
     t0 = time.monotonic()
@@ -530,6 +559,7 @@ def cmd_shot(a) -> int:
     """Screenshot with secrets painted over, written atomically (see shot.py)."""
     import shot  # needs the a11y tools: loaded only here
 
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # run the cleanup in take()
     try:
         return shot.run(resolve(a.session), a)
     except shot.ShotError as e:
@@ -543,7 +573,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = ap.add_subparsers(dest="command", required=True)
 
     def add(name, fn, session=True):
-        p = sub.add_parser(name)
+        p = sub.add_parser(name, allow_abbrev=False)  # --n must not become --no-mask
         p.set_defaults(fn=fn)
         if session:
             p.add_argument("--session", help=f"session name (or ${SESSION_ENV})")
@@ -581,7 +611,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    argv = sys.argv[1:] if argv is None else argv
+    try:
+        args = build_parser().parse_args(argv)
+    except SystemExit as e:  # argparse already printed the usage error
+        raise SystemExit(OWN_FAILURE if argv[:1] == ["run"] and e.code == 2 else e.code)
     try:
         return args.fn(args)
     except (SessionError, OSError) as e:
