@@ -14,8 +14,8 @@ SECRET_ROLES = {"password text"}
 VALUE_ROLES = {"entry", "text", "password text", "spin button", "combo box"}
 SECRET_LABEL = re.compile(
     r"recovery|mnemonic|seed|passphrase|password|private ?key|api ?key|secret"
-    r"|(api|auth|access|bearer|refresh) ?token|\bwif\b|\bpin\b",
-    re.I,
+    r"|token(?!s\b|[\s_-]*(?:name|symbol|amount|balance|count|id)\b)|\bwif\b|\bpin\b",
+    re.I,  # a credential "token", not the token names and amounts of a token UI
 )
 STATES = ("FOCUSED", "ENABLED", "CHECKED", "SELECTED", "SHOWING")
 CLIP_ROLES = {"frame", "window", "dialog", "scroll pane", "viewport"}
@@ -66,8 +66,9 @@ def role_of(node, strict: bool = False) -> str:
 def is_secret(role: str, label: str) -> bool:
     """A node whose text must never be printed or left visible in a shared screenshot:
     a password, an unnamed entry, or an entry named like a secret (case, `_`, `-` and
-    camelCase insensitive: both the raw and the split form are matched)."""
-    spaced = re.sub(r"[_-]+", " ", re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", label))
+    camelCase and acronym insensitive: both the raw and the split form are matched)."""
+    split = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", label)  # PINCode -> PIN Code
+    spaced = re.sub(r"[_-]+", " ", re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", split))
     named = SECRET_LABEL.search(label) or SECRET_LABEL.search(spaced)
     return role in SECRET_ROLES or (role in VALUE_ROLES and (not label or bool(named)))
 
@@ -92,15 +93,15 @@ def text_of(node) -> str | None:
 
 def label_of(node, strict: bool = False) -> str:
     """Accessible name; for a node without one, the text content, except for entries
-    (their text is a value, not a label). A password's name that contains its value
-    reads ***. Any read failure yields "", or raises ReadIncomplete when strict.
+    (their text is a value, not a label). A password's name may hold the typed value
+    (egui): it is never returned, only *** . Any read failure yields "", or raises
+    ReadIncomplete when strict.
     """
     try:
         name = (node.name or "").strip()
         role = node.getRoleName()
         if role in SECRET_ROLES:
-            value = text_of(node)
-            return "***" if name and value and value in name else name
+            return "***" if name else ""
         if name or role in VALUE_ROLES:
             return name
         text = node.queryText()
@@ -222,10 +223,15 @@ class Walk:
             node, depth, clip = stack.pop()
             yield node, depth, clip
             kids, ok = children(node)
-            self.complete = self.complete and ok
+            # an application without children is not read yet, not "empty"
+            self.complete = self.complete and ok and (bool(kids) or depth > 0)
             role = self.read(role_of, node)
             geo = (
                 self.read(geometry, self.pyatspi, node) if role in CLIP_ROLES else None
             )
+            if geo is None and role in CLIP_ROLES - {"dialog"}:
+                self.complete = (
+                    False  # a bounding parent without extents hides what is clipped
+                )
             kid_clip = clip_for_children(role, geo, clip)
             stack.extend((k, depth + 1, kid_clip) for k in reversed(kids))

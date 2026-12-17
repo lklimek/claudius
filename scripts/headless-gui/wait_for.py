@@ -280,10 +280,9 @@ def validate(args) -> None:
         raise WaitError("--region must be X,Y,W,H")
     if args.interval <= 0 or args.timeout < 0:
         raise WaitError("--interval must be > 0 and --timeout >= 0")
-    if (args.nth is not None and args.nth < 1) or (
-        args.limit is not None and args.limit < 1
-    ):
-        raise WaitError("--nth is 1-based")
+    for flag in ("nth", "limit"):
+        if getattr(args, flag) is not None and getattr(args, flag) < 1:
+            raise WaitError(f"--{flag} is 1-based")
 
 
 def main(argv=None) -> int:

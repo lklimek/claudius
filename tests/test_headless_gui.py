@@ -438,14 +438,17 @@ class Node:
 
     def __init__(
         self, name, role="push button", box=(10, 10, 40, 20), showing=True, kids=(),
-        states=(), text=None, actions=(), accept=True, broken=(),
+        states=(), text=None, actions=(), accept=True, broken=(), missing=(),
     ):  # fmt: skip
         self.name, self.role, self.box, self.showing = name, role, box, showing
         self.kids, self.states, self.text = list(kids), set(states), text
         self.actions, self.accept, self.done = list(actions), accept, []
         self.broken = set(broken)  # reads that raise: role, state, component
+        self.missing = set(missing)  # interfaces the node does not implement
 
     def fail(self, what):
+        if what in self.missing:
+            raise NotImplementedError(what)
         if what in self.broken:
             raise RuntimeError(f"{what} unreadable")
 
@@ -762,7 +765,8 @@ def test_an_action_that_raised_after_it_was_sent_is_never_repeated(monkeypatch):
 def test_nth_and_limit_must_be_at_least_one_in_both_tools(monkeypatch, capsys):
     for flag in ("--nth", "--limit"):
         assert a11y_dump.main([flag, "0"]) == 2
-        with pytest.raises(wait_for.WaitError):
+        assert f"{flag} is 1-based" in capsys.readouterr().err  # not another error
+        with pytest.raises(wait_for.WaitError, match=f"{flag} is 1-based"):
             wait_for.validate(
                 wait_for.build_parser().parse_args(
                     ["--label", "x", "--app", "a", flag, "0"]
@@ -903,16 +907,20 @@ def test_dump_limit_spans_apps_and_a_visible_filter_can_exit_1():
     assert a11y_dump.run(desk(hidden), args, lambda _: None) == 1
 
 
-def test_dump_masks_unnamed_entries_and_password_names_that_hold_the_value():
+def test_dump_masks_unnamed_entries_and_never_prints_a_password_nodes_name():
     root = tree(
         Node("", "entry", text="seedwords"),
-        Node("hunter2", "password text", text="hunter2"),
+        Node(
+            "Password DEMO123", "password text", text="DEMO123"
+        ),  # egui puts the value in the name
+        Node("Wallet password", "password text", text="x"),
     )
-    text = "\n".join(dump_lines(root, "--values")[1])
-    assert "seedwords" not in text and "hunter2" not in text
-    assert (
-        text.count("value='***'") == 2 and "'***'" in text
-    )  # the password's name reads ***
+    for flags in ((), ("--values",), ("--grep", "DEMO")):
+        text = "\n".join(dump_lines(root, *flags)[1])
+        assert "seedwords" not in text and "DEMO" not in text and "Wallet" not in text
+    assert "[password text] '***'" in text or "[password text] '***'" in "\n".join(
+        dump_lines(root)[1]
+    )
 
 
 @pytest.mark.parametrize(
@@ -937,6 +945,16 @@ def test_dump_masks_unnamed_entries_and_password_names_that_hold_the_value():
         "authToken",
         "Bearer token",
         "Private key",
+        "Token",
+        "Session token",
+        "Bot token",
+        "GitHub token",
+        "GITHUB_TOKEN",
+        "npm token",
+        "IdToken",
+        "API_KEY",
+        "PINCode",
+        "WIFKey",
     ],
 )
 def test_secret_names_are_matched_by_raw_and_normalised_form(label):
@@ -952,8 +970,14 @@ def test_ordinary_entries_are_not_secrets_but_unnamed_ones_are():
             "Address",
             "Token name",
             "Tokens",
+            "Token symbol",
+            "Token amount",
+            "Token balance",
+            "token_id",
+            "TokenName",
             "Pinned",
             "Spinner",
+            "Opinion",
         )
     )
     assert not a11y_common.is_secret(
@@ -982,6 +1006,38 @@ def test_unreadable_geometry_or_action_reads_make_the_scan_incomplete():
     ):
         why, found, complete = reasons(tree(node), how)
         assert not complete and not found  # not an unusable match that shifts --nth
+
+
+def test_a_bounding_parent_without_a_component_makes_the_scan_incomplete():
+    """Leaves and dialogs may lack extents (egui); a frame, window or scroll pane may not."""
+    frame = Node("w", "frame", missing={"component"}, kids=[Node("Next")])
+    assert reasons(tree(frame))[:3:2] == (["clipped"], False)
+    dialog = Node("", "dialog", missing={"component"}, kids=[Node("Next")])
+    assert reasons(tree(dialog))[:3:2] == ([None], True)  # egui dialogs keep working
+    leaf = Node("Next", missing={"component"})
+    assert reasons(tree(leaf))[:3:2] == (["no extents"], True)
+    assert not reasons(tree(Node("w", "frame", broken={"role"}, kids=[Node("Next")])))[
+        2
+    ]
+
+
+def test_an_application_without_children_is_not_read_yet_never_gone(monkeypatch):
+    assert reasons(tree())[2] is False
+    monkeypatch.setattr(a11y_common, "find_app", lambda *_: tree())
+    clock = Clock()
+    with pytest.raises(wait_for.WaitError, match="completely"):
+        args = label_args(gone=True, allow_unseen=True)
+        wait_for.wait_label(PYATSPI, args, None, clock.now, clock.sleep, print)
+
+
+def test_dump_nth_needs_a_completely_read_tree():
+    root = tree(Node("a"), Node("b", broken={"role"}), Node("c"))
+    args = a11y_dump.build_parser().parse_args(["--role", "push button", "--nth", "2"])
+    out, err = [], []
+    assert a11y_dump.run(desk(root), args, out.append, err.append) == 2
+    assert err and "--nth" in err[0] and not any("push button" in line for line in out)
+    plain = a11y_dump.build_parser().parse_args(["--role", "push button"])
+    assert a11y_dump.run(desk(root), plain, out.append, err.append) == 0
 
 
 def test_a_match_with_unreadable_state_or_role_makes_the_scan_incomplete():
@@ -1142,6 +1198,57 @@ def test_secret_rects_refuses_a_visible_window_without_an_accessibility_app():
     assert shot.secret_rects(desk(app), set(), [], windows={7}) == []
     with pytest.raises(shot.ShotError, match="no accessibility"):
         shot.secret_rects(desk(app), set(), [], windows={7, 9})
+
+
+def result(out, err, code):
+    return SimpleNamespace(stdout=out, stderr=err, returncode=code)
+
+
+def fake_xdotool(monkeypatch, search, pids=None):
+    def run(argv, **_kw):
+        if argv[1] == "search":
+            return search
+        pid = (pids or {}).get(argv[2])
+        return SimpleNamespace(
+            stdout=f"{pid}\n" if pid else "", stderr="", returncode=0 if pid else 1
+        )
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+
+def test_window_pids_distinguish_no_windows_from_an_enumeration_failure(monkeypatch):
+    fake_xdotool(
+        monkeypatch, result("1 2 3", "", 0), {"1": 10, "2": 11}
+    )  # 3: no _NET_WM_PID
+    assert shot.window_pids() == {10, 11} and shot.window_pids(ignore=[11]) == {10}
+    fake_xdotool(monkeypatch, result("", "", 1))
+    assert shot.window_pids() == set()  # xdotool's "no window"
+    for bad in (result("", "Can't open display", 1), result("", "", 2)):
+        fake_xdotool(monkeypatch, bad)
+        with pytest.raises(shot.ShotError, match="search failed"):
+            shot.window_pids()
+    monkeypatch.setattr(
+        subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(OSError("no xdotool"))
+    )
+    with pytest.raises(shot.ShotError):
+        shot.window_pids()
+
+
+def test_shot_run_checks_visible_windows_against_the_accessibility_apps(
+    state_dir, monkeypatch
+):
+    app = tree(Node("Go"))
+    app.pid = 7
+    monkeypatch.setitem(sys.modules, "pyatspi", desk(app))
+    monkeypatch.setattr(os, "environ", dict(os.environ))  # bind() rewrites it
+    monkeypatch.setattr(shot, "take", lambda dest, find, *rest: find())
+    args = SimpleNamespace(no_mask=False, mask_label=[], mask_role=[], file="x.png")
+    st = fake_session(state_dir, "a")
+    monkeypatch.setattr(shot, "window_pids", lambda ignore: {7})
+    assert shot.run(st, args) == 0
+    monkeypatch.setattr(shot, "window_pids", lambda ignore: {7, 99})
+    with pytest.raises(shot.ShotError, match="no accessibility app"):
+        shot.run(st, args)  # the windows reach the check: it is not dead code
 
 
 def test_grab_accepts_only_png_output(monkeypatch):

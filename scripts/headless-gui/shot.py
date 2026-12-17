@@ -108,7 +108,14 @@ def window_pids(ignore=()) -> set[int]:
             ["xdotool", "search", "--onlyvisible", "--name", ""],
             capture_output=True, text=True, timeout=10,
         )  # fmt: skip
-        for win in found.stdout.split():
+        # exit 1 without a message is xdotool's "no window"; anything else is a failure
+        if found.returncode not in (0, 1) or (
+            found.returncode and found.stderr.strip()
+        ):
+            raise ShotError(f"xdotool search failed: {found.stderr.strip()}")
+        for win in (
+            found.stdout.split()
+        ):  # a window without _NET_WM_PID has no pid: a documented limit
             out = subprocess.run(
                 ["xdotool", "getwindowpid", win],
                 capture_output=True, text=True, timeout=10,

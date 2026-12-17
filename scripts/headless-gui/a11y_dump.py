@@ -52,13 +52,19 @@ def format_node(pyatspi, node, depth: int, a) -> tuple[str, str]:
     return line, label
 
 
+class Incomplete(Exception):
+    """--nth is an ordinal: it cannot be trusted when part of the tree was unreadable."""
+
+
 def dump(pyatspi, root, a, out=print, limit=None) -> int:
     """Walk the tree depth first; return the number of lines printed (at most limit,
-    default --limit). --nth counts visible nodes only, like wait_for's usable matches."""
+    default --limit). --nth counts visible nodes only, like wait_for's usable matches,
+    and needs a completely read tree (else Incomplete, nothing printed)."""
     needle = a.grep.lower() if a.grep else None
-    printed = matched = 0
+    lines, matched = [], 0
     limit = a.limit if limit is None else limit
-    for node, depth, clip in common.Walk(pyatspi, root):
+    walk = common.Walk(pyatspi, root)
+    for node, depth, clip in walk:
         line, label = format_node(pyatspi, node, depth, a)
         if (
             (a.role and common.role_of(node) != a.role)
@@ -70,11 +76,16 @@ def dump(pyatspi, root, a, out=print, limit=None) -> int:
         matched += 1
         if a.nth and matched != a.nth:
             continue
-        out(line)
-        printed += 1
-        if limit and printed >= limit:
+        lines.append(line)
+        if limit and len(lines) >= limit and not a.nth:
             break
-    return printed
+    if a.nth and not walk.complete:
+        raise Incomplete(
+            "part of the accessibility tree could not be read, so --nth is not reliable: retry"
+        )
+    for line in lines:
+        out(line)
+    return len(lines)
 
 
 def run(pyatspi, args, out=print, err=None) -> int:
@@ -101,7 +112,13 @@ def run(pyatspi, args, out=print, err=None) -> int:
         if args.limit and printed >= args.limit:
             break
         out(f"=== APP: {common.app_name(app)} ===")
-        printed += dump(pyatspi, app, args, out, args.limit and args.limit - printed)
+        try:
+            printed += dump(
+                pyatspi, app, args, out, args.limit and args.limit - printed
+            )
+        except Incomplete as e:
+            err(f"a11y_dump: {e}")
+            return 2
     filtered = args.grep or args.role or args.focused or args.nth or args.visible
     return 0 if printed or not filtered else 1
 
@@ -121,9 +138,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
-    if any(v is not None and v < 1 for v in (args.nth, args.limit)):
-        print("a11y_dump: --nth and --limit are 1-based", file=sys.stderr)
-        return 2
+    for flag in ("nth", "limit"):
+        if getattr(args, flag) is not None and getattr(args, flag) < 1:
+            print(f"a11y_dump: --{flag} is 1-based", file=sys.stderr)
+            return 2
     try:
         common.apply_session_env(args.session)
     except common.session.SessionError as e:
