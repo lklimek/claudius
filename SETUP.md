@@ -242,6 +242,10 @@ Version 10 moves agent logic into skills. In Claude Code, the nine `agents/` ide
 
 Invoke `visual-diff` with OLD, NEW and OUTPUT (`/visual-diff` in Claude, `$visual-diff` in Codex) to compare web pages, generated reports, desktop apps or supplied screenshots. It produces spotlight annotations and an offline gallery, with old/new sliders when paired captures exist. It requires Python 3, Pillow and NumPy; capture uses the host's browser or desktop tooling. Outputs stay outside the repository.
 
+### Headless GUI testing
+
+Invoke `headless-gui` to launch, read and drive a desktop GUI app on a machine without a display. It starts its own virtual display (Xvfb, Openbox) and accessibility bus, so it never touches another desktop. It needs `xvfb openbox dbus-daemon libglib2.0-bin xdotool scrot xclip at-spi2-core python3-pyatspi` (`session.py check` lists what is missing; installing needs root).
+
 ### Optional Plugin Dependencies
 
 Some workflows use external plugins for specialized capabilities. These plugins are optional.
@@ -340,6 +344,7 @@ Copy [`settings.example.json`](settings.example.json) into your project's `.clau
 | `dependabot-merge` | Bulk-process dependabot PRs -- audit, comment, merge safe ones, rebase failures |
 | `git-and-github` | All git/gh commands, GitHub interactions, the commit-push-PR workflow, and access-denied issues |
 | `grand-admiral` | Multi-agent orchestration -- spawning, isolation, coordination, recovery |
+| `headless-gui` | Drive and verify desktop GUI apps on a headless machine: private display and accessibility bus, accessibility-tree-first reading, state-based waits |
 | `lessons-learned` | Extract and save reusable learnings from the session |
 | `merge-base` | Careful merge of remote base branch into current feature branch |
 | `pr-fleet` | Drive PRs through the push, bot-review, and fix loop: whole-PR review per push, push batching, round close, merge question |
