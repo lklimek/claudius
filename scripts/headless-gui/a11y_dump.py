@@ -32,9 +32,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import a11y_common as common  # noqa: E402
 
 
-def format_node(pyatspi, node, depth: int, a) -> tuple[str, str]:
-    """Return (line, label) for a node."""
-    role, label = common.role_of(node), common.label_of(node)
+def format_node(pyatspi, node, depth: int, a, role: str, label: str) -> str:
+    """The output line of a node of that role and label."""
     geo = common.geometry(pyatspi, node)
     where = (
         f" @({geo[0]},{geo[1]} {geo[2]}x{geo[3]}) center=({geo[4]},{geo[5]})"
@@ -49,11 +48,11 @@ def format_node(pyatspi, node, depth: int, a) -> tuple[str, str]:
         line += (
             f" value={'***' if value and common.is_secret(role, label) else value!r}"
         )
-    return line, label
+    return line
 
 
 class Incomplete(Exception):
-    """--nth is an ordinal: it cannot be trusted when part of the tree was unreadable."""
+    """--nth and --visible select by reads: they cannot be trusted when some failed."""
 
 
 def dump(pyatspi, root, a, out=print, limit=None) -> int:
@@ -65,10 +64,14 @@ def dump(pyatspi, root, a, out=print, limit=None) -> int:
     limit = a.limit if limit is None else limit
     walk = common.Walk(pyatspi, root)
     for node, depth, clip in walk:
-        line, label = format_node(pyatspi, node, depth, a)
+        role, label = walk.read(common.role_of, node) or "?", walk.label(node)
+        line = format_node(pyatspi, node, depth, a, role, label)
+        if a.visible or a.nth:  # a node that cannot be located is not "visible"
+            located = walk.read(common.locate, pyatspi, node, clip)
+            if located is None or located[1]:
+                continue
         if (
-            (a.role and common.role_of(node) != a.role)
-            or ((a.visible or a.nth) and common.locate(pyatspi, node, clip)[1])
+            (a.role and role != a.role)
             or (a.focused and "FOCUSED" not in common.state_names(pyatspi, node))
             or (needle and needle not in line.lower() and not (a.roles and not label))
         ):
@@ -79,9 +82,9 @@ def dump(pyatspi, root, a, out=print, limit=None) -> int:
         lines.append(line)
         if limit and len(lines) >= limit and not a.nth:
             break
-    if a.nth and not walk.complete:
+    if (a.nth or a.visible) and not walk.complete:
         raise Incomplete(
-            "part of the accessibility tree could not be read, so --nth is not reliable: retry"
+            "part of the accessibility tree could not be read, so --nth/--visible are not reliable: retry"
         )
     for line in lines:
         out(line)

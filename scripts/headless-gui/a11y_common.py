@@ -14,8 +14,9 @@ SECRET_ROLES = {"password text"}
 VALUE_ROLES = {"entry", "text", "password text", "spin button", "combo box"}
 SECRET_LABEL = re.compile(
     r"recovery|mnemonic|seed|passphrase|password|private ?key|api ?key|secret"
+    r"|(?:api|access|auth|bearer|bot|refresh|session|github|npm)[\s_-]*tokens?"
     r"|token(?!s\b|[\s_-]*(?:name|symbol|amount|balance|count|id)\b)|\bwif\b|\bpin\b",
-    re.I,  # a credential "token", not the token names and amounts of a token UI
+    re.I,  # a credential "token" (plural too), not the names and amounts of a token UI
 )
 STATES = ("FOCUSED", "ENABLED", "CHECKED", "SELECTED", "SHOWING")
 CLIP_ROLES = {"frame", "window", "dialog", "scroll pane", "viewport"}

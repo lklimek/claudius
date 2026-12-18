@@ -948,6 +948,10 @@ def test_dump_masks_unnamed_entries_and_never_prints_a_password_nodes_name():
         "Token",
         "Session token",
         "Bot token",
+        "API tokens",
+        "Access tokens",
+        "authTokens",
+        "Bot tokens",
         "GitHub token",
         "GITHUB_TOKEN",
         "npm token",
@@ -1028,6 +1032,16 @@ def test_an_application_without_children_is_not_read_yet_never_gone(monkeypatch)
     with pytest.raises(wait_for.WaitError, match="completely"):
         args = label_args(gone=True, allow_unseen=True)
         wait_for.wait_label(PYATSPI, args, None, clock.now, clock.sleep, print)
+
+
+@pytest.mark.parametrize("flag", [["--nth", "1"], ["--visible"]])
+def test_dump_filter_reads_that_fail_make_nth_and_visible_refuse(flag):
+    """An unreadable node must neither shift the ordinal nor vanish from a filter."""
+    root = tree(Node("Next", broken={"state"}), Node("Next", box=(100, 100, 40, 20)))
+    args = a11y_dump.build_parser().parse_args(["--grep", "Next", *flag])
+    out, err = [], []
+    assert a11y_dump.run(desk(root), args, out.append, err.append) == 2
+    assert err and not any("Next" in line for line in out)
 
 
 def test_dump_nth_needs_a_completely_read_tree():
@@ -1209,9 +1223,9 @@ def fake_xdotool(monkeypatch, search, pids=None):
         if argv[1] == "search":
             return search
         pid = (pids or {}).get(argv[2])
-        return SimpleNamespace(
-            stdout=f"{pid}\n" if pid else "", stderr="", returncode=0 if pid else 1
-        )
+        if pid:
+            return result(f"{pid}\n", "", 0)
+        return result("", f"window {argv[2]} has no pid associated with it.", 1)
 
     monkeypatch.setattr(subprocess, "run", run)
 
@@ -1230,6 +1244,31 @@ def test_window_pids_distinguish_no_windows_from_an_enumeration_failure(monkeypa
     monkeypatch.setattr(
         subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(OSError("no xdotool"))
     )
+    with pytest.raises(shot.ShotError):
+        shot.window_pids()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        result("", "", 2),
+        result("", "X Error of failed request:  BadWindow", 1),
+        result("", "", 1),  # an unexplained failure is not the known "no pid" message
+        OSError("xdotool vanished"),
+        subprocess.TimeoutExpired("xdotool", 10),
+    ],
+)
+def test_a_failing_pid_lookup_of_one_window_refuses_the_shot(monkeypatch, failure):
+    def run(argv, **_kw):
+        if argv[1] == "search":
+            return result("1 2", "", 0)
+        if argv[2] == "2":
+            if isinstance(failure, Exception):
+                raise failure
+            return failure
+        return result("10\n", "", 0)
+
+    monkeypatch.setattr(subprocess, "run", run)
     with pytest.raises(shot.ShotError):
         shot.window_pids()
 

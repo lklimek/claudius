@@ -120,8 +120,13 @@ def window_pids(ignore=()) -> set[int]:
                 ["xdotool", "getwindowpid", win],
                 capture_output=True, text=True, timeout=10,
             )  # fmt: skip
+            text = out.stdout + out.stderr
             if out.returncode == 0 and out.stdout.strip().isdigit():
                 pids.add(int(out.stdout))
+            elif not (out.returncode == 1 and "no pid associated" in text):
+                raise ShotError(
+                    f"xdotool getwindowpid {win} failed: {text.strip()[:120]}"
+                )
     except (OSError, subprocess.TimeoutExpired) as e:
         raise ShotError(f"xdotool failed: {e}") from e
     return pids - set(ignore)
