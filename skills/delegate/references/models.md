@@ -28,7 +28,7 @@ Models of one level are equivalent across providers.
 | Codex | Astra | [resolver](../../../scripts/codex_model.py) `astra` | TOP | code, review, auxiliary | another TOP model; never Sol, Daybreak or silently MID |
 | Codex | Sol | resolver `sol` | MID | code, auxiliary; no reviews | another MID, else TOP |
 | Codex | Luna | resolver `luna` | LOW | simple tasks | any eligible worker |
-| Codex | Daybreak | latest listed Daybreak alias supporting `high` in `$CODEX_HOME/models_cache.json` (default `~/.codex/models_cache.json`; e.g. `gpt-daybreak-blue-latest`), else the newest listed Daybreak supporting `high` | none | only the same brief after a safety refusal, effort `high` | stop and report to the user; never try other models |
+| Codex | Daybreak | pinned `gpt-6.1-sol` (Sol 6.2 lacks Daybreak; the `gpt-daybreak-*-latest` aliases were retired 2026-12-18, never use them) with `--cyber-access-program daybreak_blue` (`codex exec`); not resolver-selected | none | only the same brief after a safety refusal, effort `high` | stop and report to the user; never try other models |
 | Gemini (`agy`) | Neon | `--model <id>`; verify with `agy models` | TOP | code, review (any independent review, no opt-in needed), auxiliary | another TOP model; none eligible: tell the user, leave the pass incomplete |
 | Gemini (`agy`) | Hydrogen | `--model <id>`; verify with `agy models` | MID | code (opt-in or selected by the coordinator), auxiliary; no reviews | another MID, else TOP |
 | Gemini (`agy`) | Flash | `--model <id>`; verify with `agy models` | LOW | simple tasks | any eligible worker |
@@ -45,4 +45,4 @@ Gemini effort is part of the model ID; pick the variant from `agy models`. Resol
 
 1. **Review rounds** (trigger and count: `delegate` § Review-Round Escalation): after the 3rd review round of a PR that still has blockers, raise the model one level: LOW→MID, MID→TOP, TOP `high`→`xhigh` (Gemini: the next Neon effort variant if listed, else no further step). Later rounds step again; TOP `xhigh` is the ceiling.
 2. After a failed TOP attempt at its highest available effort (`xhigh`, or `high` where no higher variant is listed), consult (`delegate` § Consultant), then park the task for the user if still blocked.
-3. **Safety refusal**: when a Codex model declines on safety or security policy grounds (not a technical failure), reroute the same brief to Daybreak, once. A Daybreak decline or failure, or any other safety decline, ends the brief across providers, models and phrasings: stop and report to the user.
+3. **Safety refusal**: when a Codex model declines on safety or security policy grounds (not a technical failure), reroute the same brief to Daybreak, once, with `--effort high`; verify the flag reaches the job, else report. A Daybreak decline or failure, or any other safety decline, ends the brief across providers, models and phrasings: stop and report to the user.
